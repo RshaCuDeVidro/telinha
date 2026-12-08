@@ -1978,18 +1978,17 @@ pub const App = struct {
         frame_work_max_us = 0;
         frame_swap_us = 0;
         frame_swap_max_us = 0;
-        const u = debuglog.usage();
-        if (first) return; // a primeira amostra só zera as contas
-        var tb: [256]u8 = undefined;
-        var tl: usize = 0;
-        for (u.top[0..u.n_top]) |t| {
-            const w = std.fmt.bufPrint(tb[tl..], " {s}={d:.0}%", .{ t.name[0..t.len], t.pct }) catch break;
-            tl += w.len;
-        }
-        debuglog.line("cpu app={d:.0}% (100% = 1 núcleo) pc={d:.0}% | ram app={d} MB, livre={d} MB | interface {d:.1} q/s ({d:.1} só de vídeo, montagem {d:.1} ms/s), trabalho {d:.1} ms/quadro (máx {d:.1}), vsync {d:.1} ms (máx {d:.1}){s}{s}", .{
-            u.proc_pct, u.sys_pct, u.rss_mb, u.ram_free_mb, @as(f32, @floatFromInt(frames)) / 2, @as(f32, @floatFromInt(fast)) / 2, @as(f32, @floatFromInt(build)) / 2000, if (frames > 0) @as(f32, @floatFromInt(work)) / @as(f32, @floatFromInt(frames)) / 1000 else 0, @as(f32, @floatFromInt(work_max)) / 1000,
-            if (frames > 0) @as(f32, @floatFromInt(swap)) / @as(f32, @floatFromInt(frames)) / 1000 else 0, @as(f32, @floatFromInt(swap_max)) / 1000, if (tl > 0) " | threads:" else "", tb[0..tl],
+        // CPU e memória numa thread (ela escreve a linha "cpu"): ver debuglog.sampleAsync
+        debuglog.sampleAsync(if (first) null else .{
+            .fps = @as(f32, @floatFromInt(frames)) / 2,
+            .fast_fps = @as(f32, @floatFromInt(fast)) / 2,
+            .build_ms_s = @as(f32, @floatFromInt(build)) / 2000,
+            .work_ms = if (frames > 0) @as(f32, @floatFromInt(work)) / @as(f32, @floatFromInt(frames)) / 1000 else 0,
+            .work_max_ms = @as(f32, @floatFromInt(work_max)) / 1000,
+            .swap_ms = if (frames > 0) @as(f32, @floatFromInt(swap)) / @as(f32, @floatFromInt(frames)) / 1000 else 0,
+            .swap_max_ms = @as(f32, @floatFromInt(swap_max)) / 1000,
         });
+        if (first) return; // a primeira amostra só zera as contas
         const cl = a.client orelse return;
         cl.mutex.lock();
         const ping = cl.ping_ms;

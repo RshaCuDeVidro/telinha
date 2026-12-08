@@ -76,7 +76,13 @@ fn onGlfwError(code: c_int, desc: [*c]const u8) callconv(.c) void {
 /// Teste: o app se comporta como minimizado (ver o laço principal).
 var teste_minimizado = false;
 
+extern fn dll_search_system32() callconv(.c) void;
+
 pub fn main(init: std.process.Init) !void {
+    // Windows: DLL pedida pelo nome só da pasta do sistema, antes de qualquer
+    // LoadLibrary (uma dwmapi.dll de mod de jogo do lado do .exe rodava dentro
+    // do telinha; ver c/dllpath_win.c)
+    if (sync.is_windows) dll_search_system32();
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     config.initDir();
     crash.install();
@@ -322,12 +328,14 @@ pub fn main(init: std.process.Init) !void {
     c.ImGui_ImplOpenGL3_Shutdown();
     c.ImGui_ImplGlfw_Shutdown();
     c.igDestroyContext(null);
+    debuglog.flush(); // o fim do log ainda no cano
     sync.hardExit(0);
 }
 
 /// Se a limpeza travar (driver, áudio, rede), sai mesmo assim.
 fn exitDeadline() void {
     sync.sleepMs(4000);
+    debuglog.flush();
     sync.hardExit(0);
 }
 

@@ -64,7 +64,8 @@ opens your microphone/camera, touches your router (UPnP and bore are fake) or
 writes to your videos folder.
 
 Useful variables for testing: `TELINHA_SEM_UDP=1` (TCP only), `TELINHA_UDP_PERDA=5`
-(throws away 5% of the datagrams it sends), `TELINHA_SEM_HEVC=1`,
+(throws away 5% of the datagrams it sends), `TELINHA_UDP_APAGAO=16/800` (16 s
+after opening, no datagram goes out for 800 ms), `TELINHA_SEM_HEVC=1`,
 `TELINHA_SEM_NVENC/NVDEC/MF/VAAPI=1`, `TELINHA_SEM_HWDEC_ALT=1` (no GPU decoder
 other than NVIDIA), `TELINHA_ATUALIZACAO_URL=http://…` (fake GitHub),
 `TELINHA_VERSAO_TESTE=9.9.9` (pretends to be another version in the room),

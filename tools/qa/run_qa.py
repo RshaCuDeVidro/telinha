@@ -2407,6 +2407,50 @@ def sala_aguenta_carga():
 
 
 @test
+def transmissao_volta_do_apagao():
+    """O UDP de quem transmite some por 0,8 s (TELINHA_UDP_APAGAO): os últimos quadros se perdem sem o servidor saber que existiam (nada veio depois deles), então nunca são confirmados. Até a 3.11.0 o transmissor achava que era congestionamento pra sempre, pulava todo quadro e quem assistia ficava em 0 q/s até parar e começar de novo (NEGONA, 08/12). Agora ele esquece esses quadros e recomeça num IDR."""
+    with Session("apagao") as s:
+        p = port()
+        srv = s.spawn("srv", [SERVER, "--porta", str(p), "--senha", "pw", "--chave", os.path.join(s.base, "srv.key")], {k: os.environ[k] for k in ("HOME", "PATH")})
+        time.sleep(0.6)
+        s.display(91, "1280x720")
+        s.spawn("xterm", ["xterm", "-geometry", "160x50+0+0", "-e", "sh", "-c", "while :; do head -c 900 /dev/urandom | base64; sleep 0.03; done"], dict(os.environ, DISPLAY=":91"))
+        time.sleep(1.0)
+        apagao_s = 16
+        t_app = time.time()
+        a = s.app("a", 91, ["--nome", "Ana", "--entrar", f"127.0.0.1:{p}", "--senha", "pw", "--transmitir", "--software", "--fps", "30", "--janela", "0,0,960,540"], size=(1280, 720),
+                  extra_env={"TELINHA_UDP_APAGAO": f"{apagao_s}/800", "TELINHA_DEBUG": "1"})
+        st = a.wait(lambda st: st["sharer"] and st["sharer"]["state"] == "live", 20, "a Ana transmitir")
+        aid = st["my_id"]
+        b = s.app("b", 92, ["--nome", "Bia", "--entrar", f"127.0.0.1:{p}", "--senha", "pw", "--assistir"])
+        b.wait(lambda st: st["udp"] and st["udp"]["active"] and any(x["stream"] == aid and x["shown"] for x in st["views"]), 25, "a Bia ver a tela por UDP")
+        a.wait(lambda st: st["udp"] and st["udp"]["active"], 5, "a Ana mandar por UDP")
+        expect(time.time() < t_app + apagao_s - 3, "a Bia demorou pra ver: o apagão ia cair antes")
+        antes = a.state()["sharer"]["frames"]
+        time.sleep(1.5)
+        expect(a.state()["sharer"]["frames"] - antes >= 20, "a Ana não estava mandando quadros antes do apagão (a tela parou?)")
+        fim = t_app + apagao_s + 0.8
+        log(f"apagão do UDP da Ana daqui a {fim - 0.8 - time.time():.1f} s, por 0,8 s")
+        time.sleep(max(0, fim - time.time()))
+        # quadros que a Ana mandou (o q/s de quem assiste fica no último valor
+        # quando para de chegar quadro: não serve pra ver o 0)
+        sent = []
+        t0 = time.time()
+        while time.time() - t0 < 12:
+            time.sleep(0.5)
+            sent.append(a.state()["sharer"]["frames"])
+        steps = [y - x for x, y in zip(sent, sent[1:])]
+        log(f"quadros da Ana a cada 0,5 s depois do apagão: {steps}")
+        for l in open(os.path.join(s.base, "a.log"), errors="replace").read().splitlines():
+            if "sem confirmação" in l or "nada sai do encoder" in l or "UDP" in l:
+                log("Ana: " + l)
+        expect(srv.poll() is None, "o servidor caiu")
+        expect(sum(steps[-8:]) >= 30, f"a transmissão não voltou depois do apagão (quadros a cada 0,5 s: {steps})")
+        v = next((x for x in b.state()["views"] if x["stream"] == aid), None)
+        expect(v and v["shown"], "a Bia não está vendo a tela")
+
+
+@test
 def jogo_pesado_nao_derruba_taxa():
     """Quem transmite com o PC no limite (jogo pesado): a confirmação do servidor é lida 150 ms atrasada a cada 4 s (TELINHA_SOLUCO). Até a 3.10.2 cada soluço cortava 7% de vez e a taxa ia pro mínimo em poucos minutos (a sala via mosaico até fechar o jogo); agora ela volta depois de cada soluço. QA_SOLUCO_SEG muda a duração (padrão 100 s)."""
     secs = int(os.environ.get("QA_SOLUCO_SEG", "100"))

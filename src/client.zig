@@ -1032,6 +1032,9 @@ pub const Client = struct {
     /// Nossos frames que o servidor ainda não confirmou (controle de banda), por tipo.
     inflight_mutex: sync.Mutex = .{},
     inflight: [2]proto.AckWindow = .{ .{}, .{} },
+    /// Quando saiu (relógio local) o ping mais novo que já voltou: o que foi
+    /// pelo TCP antes dele chegou no servidor (ver AckWindow.forgetLost).
+    answered_ping_us: std.atomic.Value(u64) = .init(0),
     // número do próximo quadro (tela, câmera): não volta a 0 quando a
     // transmissão recomeça, senão acks atrasados da anterior confirmavam
     // quadros novos e comiam a folga do IDR
@@ -1607,6 +1610,7 @@ pub const Client = struct {
     fn onPong(cl: *Client, t: u64, server_us: u64) void {
         const now = sync.nowUs();
         const rtt = now -| t;
+        if (t <= now) _ = cl.answered_ping_us.fetchMax(t, .monotonic);
         // estimativa: o servidor leu o relógio no meio do caminho
         const offset: i64 = @as(i64, @intCast(server_us)) + @as(i64, @intCast(rtt / 2)) - @as(i64, @intCast(now));
         // confia mais nas medições com RTT baixo
@@ -2762,6 +2766,14 @@ pub const Client = struct {
         cl.inflight_mutex.lock();
         defer cl.inflight_mutex.unlock();
         cl.inflight[kind].sent(seq, sync.nowUs(), key);
+    }
+
+    /// Transmissor: esquece os quadros que não vão chegar mais (perdidos no
+    /// UDP sem o servidor saber). Quantos eram (0 = nada).
+    pub fn forgetLostFrames(cl: *Client, kind: u8) usize {
+        cl.inflight_mutex.lock();
+        defer cl.inflight_mutex.unlock();
+        return cl.inflight[kind].forgetLost(sync.nowUs(), cl.answered_ping_us.load(.monotonic));
     }
 
     pub const Uplink = struct {

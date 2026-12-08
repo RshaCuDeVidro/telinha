@@ -1441,8 +1441,23 @@ const Pipeline = struct {
         var real_fps: f32 = 30;
         var last_enc_us: u64 = 0;
         var enc_fps: u32 = 0; // o que o encoder acha que é o fps agora (0 = o de quando abriu)
+        // vigia: quadros chegando e nada saindo há 3 s vira uma linha no log
+        // com o motivo (o 0 q/s do NEGONA, na 3.11.0, não dizia nada)
+        var out_at_us: u64 = sync.nowUs();
+        var stall: struct { congested: u32 = 0, no_output: u32 = 0, logged: bool = false } = .{};
 
         while (true) {
+            // quadros que não vão chegar mais (o fim de uma rajada se perdeu no
+            // UDP e o servidor nem sabe que eles existem): sem confirmação, o
+            // atraso "crescia" pra sempre, todo quadro era pulado como
+            // congestionamento e quem assistia ficava em 0 q/s até a
+            // transmissão recomeçar. Esquece e recomeça num IDR (quem assiste
+            // perdeu as referências)
+            const lost = s.client.forgetLostFrames(kind);
+            if (lost > 0) {
+                if (debugEnabled()) std.debug.print("[telinha] {d} quadros sem confirmação há mais de 2 s (perdidos no UDP sem o servidor saber): esquecidos, recomeçando num IDR\n", .{lost});
+                s.client.keyreq[kind].store(true, .release);
+            }
             // espera um quadro novo (ou um pedido de IDR)
             p.mutex.lock();
             while (p.ready == null and !p.quit and !s.client.keyreq[kind].load(.acquire) and !(key_later and sync.nowUs() >= key_retry_us) and !(redo_later and sync.nowUs() >= redo_us)) p.cond.timedWait(&p.mutex, 50);
@@ -1497,6 +1512,12 @@ const Pipeline = struct {
             // controle de banda: atraso de ponta a ponta crescendo = o
             // caminho até o servidor não está dando conta
             const up = s.client.uplink(kind);
+            if (!stall.logged and stall.congested + stall.no_output > 0 and sync.nowUs() -| out_at_us > 3_000_000) {
+                stall.logged = true;
+                if (debugEnabled()) std.debug.print("[telinha] nada sai do encoder há {d} ms: {d} quadros pulados por congestionamento (atraso {d} ms acima do normal, folga de IDR {d} ms, fila {d} KB), {d} sem saída do encoder\n", .{
+                    (sync.nowUs() -| out_at_us) / 1000, stall.congested, up.excess_us / 1000, up.key_allowance_us / 1000, s.client.queue.queuedBytes() / 1024, stall.no_output,
+                });
+            }
             if (enc != null and testCongested() or enc != null and bw.congested(.{
                 .now_us = sync.nowUs(),
                 .excess_us = up.excess_us,
@@ -1506,6 +1527,13 @@ const Pipeline = struct {
             })) {
                 if (bw.takeChange()) |b| enc.?.setBitrate(b);
                 _ = p.timing.skipped.fetchAdd(1, .monotonic);
+                stall.congested += 1;
+                // o log mostra o congestionamento e a taxa de agora também quando
+                // nada sai (ficavam os de quando saiu o último quadro)
+                s.mutex.lock();
+                s.congested = true;
+                s.bitrate_kbps = bw.bps / 1000;
+                s.mutex.unlock();
                 if (key) {
                     key_later = true;
                     key_retry_us = sync.nowUs() + 100_000;
@@ -1666,6 +1694,7 @@ const Pipeline = struct {
                 break :blk null;
             } orelse {
                 if (enc != null) _ = p.timing.enc_dropped.fetchAdd(1, .monotonic);
+                stall.no_output += 1;
                 p.doneWith(i, enc != null);
                 continue;
             };
@@ -1673,6 +1702,7 @@ const Pipeline = struct {
             // encoder assíncrono (Media Foundation) que não entregou este quadro
             // no prazo: nada a mandar agora, a saída vai junto com a do próximo
             if (out.items.len == 0) {
+                stall.no_output += 1;
                 p.doneWith(i, true);
                 continue;
             }
@@ -1714,6 +1744,8 @@ const Pipeline = struct {
             _ = s.frames_sent.fetchAdd(1, .monotonic);
             s.client.queue.pushOwned(m);
             p.doneWith(i, true);
+            out_at_us = sync.nowUs();
+            stall = .{};
             const enc_us = sync.nowUs() - t0;
             s.t_enc.add(enc_us);
             const enc_ms = @as(f32, @floatFromInt(enc_us)) / 1000.0;

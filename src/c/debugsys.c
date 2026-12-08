@@ -1,6 +1,9 @@
 // Log de depuração: desvia a saída de erro do processo pro arquivo (pega o
 // que o app, os drivers e as bibliotecas já imprimem), lê CPU/memória do
 // processo e do sistema, e manda o arquivo por HTTP (gofile, webhook).
+#ifndef _WIN32
+#define _GNU_SOURCE // pipe2, F_SETPIPE_SZ, pthread_setname_np
+#endif
 #include "debugsys.h"
 
 #include <stdio.h>
@@ -19,8 +22,11 @@
 #else
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <spawn.h>
+#include <sys/ioctl.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 extern char **environ;
 #endif
@@ -43,14 +49,231 @@ static void win_point_stderr(int fd) {
 }
 #endif
 
+// ---------------------------------------------------------------------------
+// A saída de erro vai prum cano; uma thread só do log grava no arquivo.
+//
+// Antes cada linha ia direto pro disco, na thread de quem escreveu: com o
+// Windows segurando a escrita no arquivo (antivírus, disco ocupado), a
+// interface do juan congelou 12 s no meio de uma linha do log e a captura do
+// renas parou junto (logs de 08/12 e 21/10). Agora quem escreve só põe no
+// cano (1 MB de folga: minutos de log) e segue.
+//
+// O desvio é feito uma vez só na vida do processo: no Windows o Zig guarda o
+// handle da saída de erro na primeira linha que imprime, e trocar depois
+// deixava ele escrevendo num handle fechado. Ligar e desligar o log só troca
+// pra onde a thread grava (o arquivo, ou a saída de erro de antes).
+
+#define DRAIN_PIPE (1 << 20)
+
+#ifdef _WIN32
+static HANDLE pipe_rd;         // a ponta que a thread lê (a saída de erro é a outra)
+static HANDLE orig_out;        // a saída de erro de antes (cópia nossa; NULL = não tinha)
+static SRWLOCK out_lock = SRWLOCK_INIT;
+static HANDLE want_out;        // pra onde gravar daqui pra frente (troca pedida)
+static int want_changed;
+static volatile LONG draining; // a thread está com um pedaço na mão
+
+static void close_out(HANDLE h) {
+    if (h && h != INVALID_HANDLE_VALUE && h != orig_out) CloseHandle(h);
+}
+
+// A thread grava em `h` daqui pra frente (e fecha o anterior).
+static void set_out(HANDLE h) {
+    AcquireSRWLockExclusive(&out_lock);
+    HANDLE old = want_changed ? want_out : NULL; // troca pedida e ainda não feita
+    want_out = h;
+    want_changed = 1;
+    ReleaseSRWLockExclusive(&out_lock);
+    close_out(old);
+}
+
+static DWORD WINAPI drain_thread(void *arg) {
+    (void)arg;
+    typedef HRESULT(WINAPI * SetThreadDescription_fn)(HANDLE, PCWSTR);
+    SetThreadDescription_fn name = (SetThreadDescription_fn)(void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetThreadDescription");
+    if (name) name(GetCurrentThread(), L"log");
+    static char buf[64 * 1024];
+    HANDLE out = NULL;
+    for (;;) {
+        DWORD n = 0;
+        if (!ReadFile(pipe_rd, buf, sizeof buf, &n, NULL)) return 0;
+        InterlockedExchange(&draining, 1);
+        AcquireSRWLockExclusive(&out_lock);
+        HANDLE old = NULL;
+        if (want_changed) {
+            old = out;
+            out = want_out;
+            want_changed = 0;
+        }
+        ReleaseSRWLockExclusive(&out_lock);
+        close_out(old);
+        for (DWORD off = 0; out && off < n;) {
+            DWORD w = 0;
+            if (!WriteFile(out, buf + off, n - off, &w, NULL) || w == 0) break;
+            off += w;
+        }
+        InterlockedExchange(&draining, 0);
+    }
+}
+
+// Cria o cano e a thread e aponta a saída de erro pro cano (uma vez). 0 = de pé.
+static int drain_start(void) {
+    static int state = 0; // 0 = não tentou, 1 = de pé, -1 = não deu
+    if (state) return state > 0 ? 0 : -1;
+    state = -1;
+    HANDLE rd, wr;
+    if (!CreatePipe(&rd, &wr, NULL, DRAIN_PIPE)) return -1;
+    int fd = _open_osfhandle((intptr_t)wr, _O_WRONLY | _O_BINARY);
+    if (fd < 0) {
+        CloseHandle(rd);
+        CloseHandle(wr);
+        return -1;
+    }
+    pipe_rd = rd;
+    HANDLE th = CreateThread(NULL, 64 * 1024, drain_thread, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+    if (!th) {
+        _close(fd);
+        CloseHandle(rd);
+        pipe_rd = NULL;
+        return -1;
+    }
+    CloseHandle(th);
+    HANDLE cur = GetStdHandle(STD_ERROR_HANDLE);
+    if (cur && cur != INVALID_HANDLE_VALUE)
+        DuplicateHandle(GetCurrentProcess(), cur, GetCurrentProcess(), &orig_out, 0, FALSE, DUPLICATE_SAME_ACCESS);
+    win_point_stderr(fd);
+    _close(fd);
+    state = 1;
+    return 0;
+}
+
+void dbg_log_flush(int timeout_ms) {
+    if (!pipe_rd) return;
+    const ULONGLONG end = GetTickCount64() + (ULONGLONG)timeout_ms;
+    int idle = 0;
+    while (GetTickCount64() < end) {
+        DWORD avail = 0;
+        if (!PeekNamedPipe(pipe_rd, NULL, 0, NULL, &avail, NULL)) return;
+        // vazio duas vezes seguidas: a thread pode ter acabado de tirar um pedaço
+        idle = avail == 0 && !InterlockedCompareExchange(&draining, 0, 0) ? idle + 1 : 0;
+        if (idle == 2) return;
+        Sleep(2);
+    }
+}
+
+int dbg_orig_stderr(void) {
+    return -1;
+}
+#else
+static int pipe_rd = -1;
+static int orig_out = -1; // a saída de erro de antes (cópia nossa)
+static pthread_mutex_t out_lock = PTHREAD_MUTEX_INITIALIZER;
+static int want_out = -1;
+static int want_changed;
+static int draining;
+
+static void close_out(int fd) {
+    if (fd >= 0 && fd != orig_out) close(fd);
+}
+
+static void set_out(int fd) {
+    pthread_mutex_lock(&out_lock);
+    const int old = want_changed ? want_out : -1;
+    want_out = fd;
+    want_changed = 1;
+    pthread_mutex_unlock(&out_lock);
+    close_out(old);
+}
+
+static void *drain_thread(void *arg) {
+    (void)arg;
+    pthread_setname_np(pthread_self(), "log");
+    static char buf[64 * 1024];
+    int out = -1;
+    for (;;) {
+        const ssize_t n = read(pipe_rd, buf, sizeof buf);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return NULL;
+        __atomic_store_n(&draining, 1, __ATOMIC_SEQ_CST);
+        pthread_mutex_lock(&out_lock);
+        int old = -1;
+        if (want_changed) {
+            old = out;
+            out = want_out;
+            want_changed = 0;
+        }
+        pthread_mutex_unlock(&out_lock);
+        close_out(old);
+        for (ssize_t off = 0; out >= 0 && off < n;) {
+            const ssize_t w = write(out, buf + off, (size_t)(n - off));
+            if (w < 0 && errno == EINTR) continue;
+            if (w <= 0) break;
+            off += w;
+        }
+        __atomic_store_n(&draining, 0, __ATOMIC_SEQ_CST);
+    }
+}
+
+static int drain_start(void) {
+    static int state = 0;
+    if (state) return state > 0 ? 0 : -1;
+    state = -1;
+    int p[2];
+    if (pipe2(p, O_CLOEXEC) != 0) return -1;
+    fcntl(p[1], F_SETPIPE_SZ, DRAIN_PIPE); // se não deixar, fica o padrão (64 KB)
+    pipe_rd = p[0];
+    pthread_t th;
+    if (pthread_create(&th, NULL, drain_thread, NULL) != 0) {
+        close(p[0]);
+        close(p[1]);
+        pipe_rd = -1;
+        return -1;
+    }
+    pthread_detach(th);
+    orig_out = fcntl(2, F_DUPFD_CLOEXEC, 3);
+    fflush(stderr);
+    dup2(p[1], 2); // o 2 sem CLOEXEC: quem o app abrir herda (ver dbg_orig_stderr)
+    close(p[1]);
+    state = 1;
+    return 0;
+}
+
+void dbg_log_flush(int timeout_ms) {
+    if (pipe_rd < 0) return;
+    int idle = 0;
+    for (int waited = 0; waited < timeout_ms; waited += 2) {
+        int avail = 0;
+        if (ioctl(pipe_rd, FIONREAD, &avail) != 0) return;
+        idle = avail == 0 && !__atomic_load_n(&draining, __ATOMIC_SEQ_CST) ? idle + 1 : 0;
+        if (idle == 2) return;
+        const struct timespec ts = {0, 2000000};
+        nanosleep(&ts, NULL);
+    }
+}
+
+int dbg_orig_stderr(void) {
+    return orig_out;
+}
+#endif
+
 int dbg_restore_stderr(void) {
     fflush(stderr);
 #ifdef _WIN32
+    if (pipe_rd) {
+        dbg_log_flush(200); // a última linha ("desligado") ainda vai pro arquivo
+        set_out(orig_out);  // o que vier depois volta pra saída de erro de antes
+        return 0;
+    }
     // não tinha saída de erro (programa de janela): solta o arquivo no NUL
     int fd = saved_fd >= 0 ? saved_fd : _wopen(L"NUL", _O_WRONLY | _O_BINARY);
     if (fd >= 0) win_point_stderr(fd);
     if (fd >= 0 && fd != saved_fd) _close(fd);
 #else
+    if (pipe_rd >= 0) {
+        dbg_log_flush(200);
+        set_out(orig_out);
+        return 0;
+    }
     if (saved_fd < 0) return 0;
     dup2(saved_fd, 2);
 #endif
@@ -59,15 +282,19 @@ int dbg_restore_stderr(void) {
 
 int dbg_redirect_stderr(const char *path) {
 #ifdef _WIN32
-    if (saved_fd < 0) saved_fd = _dup(2);
     WCHAR w[1024];
     if (!MultiByteToWideChar(CP_UTF8, 0, path ? path : "NUL", -1, w, 1024)) return -1;
-    // só acrescentar (FILE_APPEND_DATA): o _O_APPEND do C só vale pro _write, e
-    // o Zig escreve direto no handle; aberto do jeito normal ele começava do
-    // byte 0, por cima do log das execuções anteriores
+    // só acrescentar (FILE_APPEND_DATA): aberto do jeito normal ele começava
+    // do byte 0, por cima do log das execuções anteriores
     HANDLE h = CreateFileW(w, FILE_APPEND_DATA | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) return -1;
+    if (drain_start() == 0) {
+        set_out(h);
+        return 0;
+    }
+    // sem o cano (não deveria acontecer): direto no arquivo, como antes
+    if (saved_fd < 0) saved_fd = _dup(2);
     int fd = _open_osfhandle((intptr_t)h, _O_WRONLY | _O_APPEND | _O_BINARY);
     if (fd < 0) {
         CloseHandle(h);
@@ -77,9 +304,13 @@ int dbg_redirect_stderr(const char *path) {
     _close(fd);
     return 0;
 #else
-    if (saved_fd < 0) saved_fd = fcntl(2, F_DUPFD_CLOEXEC, 3);
     int fd = open(path ? path : "/dev/null", O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
     if (fd < 0) return -1;
+    if (drain_start() == 0) {
+        set_out(fd);
+        return 0;
+    }
+    if (saved_fd < 0) saved_fd = fcntl(2, F_DUPFD_CLOEXEC, 3);
     fflush(stderr);
     int r = dup2(fd, 2);
     close(fd);

@@ -157,6 +157,9 @@ pub const Endpoint = struct {
     last_rx_ms: std.atomic.Value(u64) = .init(0),
     stats: Stats = .{},
     drop_pct: u32 = 0, // teste: joga fora essa % do que manda (TELINHA_UDP_PERDA)
+    // teste (TELINHA_UDP_APAGAO=s/ms): s segundos depois de abrir, nada sai por ms
+    blackout_at_ms: u64 = 0,
+    blackout_ms: u64 = 0,
     rng: std.Random.DefaultPrng,
 
     pub fn create(token: u32, tcp_send_key: [32]u8, tcp_recv_key: [32]u8) !*Endpoint {
@@ -165,6 +168,12 @@ pub const Endpoint = struct {
         sync.osRandom(std.mem.asBytes(&seed));
         ep.* = .{ .token = token, .send_key = deriveKey(tcp_send_key), .recv_key = deriveKey(tcp_recv_key), .rng = .init(seed) };
         if (std.c.getenv("TELINHA_UDP_PERDA")) |v| ep.drop_pct = std.fmt.parseInt(u32, std.mem.span(v), 10) catch 0;
+        if (std.c.getenv("TELINHA_UDP_APAGAO")) |v| {
+            var it = std.mem.splitScalar(u8, std.mem.span(v), '/');
+            const at_s = std.fmt.parseInt(u64, it.next() orelse "", 10) catch 0;
+            ep.blackout_ms = std.fmt.parseInt(u64, it.next() orelse "", 10) catch 0;
+            ep.blackout_at_ms = sync.nowMs() + at_s * 1000;
+        }
         return ep;
     }
 
@@ -219,6 +228,10 @@ pub const Endpoint = struct {
         const n = inner.len;
         Aead.encrypt(buf[header_len..][0..n], buf[header_len + n ..][0..Aead.tag_length], inner, buf[0..header_len], nonce(pn), ep.send_key);
         if (ep.drop_pct > 0 and ep.rng.random().uintLessThan(u32, 100) < ep.drop_pct) return; // perda de mentira (testes)
+        if (ep.blackout_ms > 0) {
+            const now = sync.nowMs();
+            if (now >= ep.blackout_at_ms and now - ep.blackout_at_ms < ep.blackout_ms) return; // apagão de mentira (testes)
+        }
         _ = wire.send(buf[0 .. header_len + n + Aead.tag_length]);
     }
 

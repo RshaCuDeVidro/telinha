@@ -533,6 +533,30 @@ test "AckWindow: atraso acumulado e confirmação cumulativa" {
     try testing.expectEqual(@as(u64, 400_000), c.baseUs(300_000));
 }
 
+test "AckWindow: quadros perdidos no UDP (o servidor nem soube) são esquecidos, os atrasados não" {
+    var w: proto.AckWindow = .{};
+    for (1..31) |i| w.sent(@intCast(i), 1_000_000 + i * 33_000, false);
+    // 2,5 s sem confirmação, mas o ping que voltou saiu antes deles: pode ser
+    // só o TCP entupido (aí o ping também atrasa): espera
+    try testing.expectEqual(@as(usize, 0), w.forgetLost(3_500_000, 900_000));
+    // um ping mandado depois do mais velho voltou, mas ainda não deu o prazo
+    try testing.expectEqual(@as(usize, 0), w.forgetLost(2_900_000, 2_000_000));
+    // passou o prazo e um ping de depois voltou: perdidos
+    try testing.expectEqual(@as(usize, 30), w.forgetLost(3_100_000, 2_000_000));
+    try testing.expectEqual(@as(usize, 0), w.len);
+    try testing.expectEqual(@as(u64, 0), w.excessUs(3_100_000, 300_000));
+    // confirmação atrasada de um esquecido não mexe nos novos
+    w.sent(31, 3_200_000, false);
+    w.acked(20, 3_250_000);
+    try testing.expectEqual(@as(usize, 1), w.len);
+    // IDR a caminho: um IDR grande num link lento leva até 5 s
+    w.acked(31, 3_260_000);
+    w.sent(32, 4_000_000, true);
+    try testing.expectEqual(@as(usize, 0), w.forgetLost(7_000_000, 5_000_000));
+    try testing.expectEqual(@as(usize, 1), w.forgetLost(10_100_000, 5_000_000));
+    try testing.expect(!w.key_pending);
+}
+
 const RateControl = @import("ratectl.zig").RateControl;
 
 test "RateControl: congestionamento persistente baixa a taxa; IDR não" {

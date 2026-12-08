@@ -63,7 +63,8 @@ microfone/câmera, mexe no seu roteador (UPnP e bore são de mentira) ou grava n
 sua pasta de vídeos.
 
 Variáveis úteis pra testar: `TELINHA_SEM_UDP=1` (só TCP), `TELINHA_UDP_PERDA=5`
-(joga fora 5% dos datagramas que manda), `TELINHA_SEM_HEVC=1`,
+(joga fora 5% dos datagramas que manda), `TELINHA_UDP_APAGAO=16/800` (16 s
+depois de abrir, nenhum datagrama sai por 800 ms), `TELINHA_SEM_HEVC=1`,
 `TELINHA_SEM_NVENC/NVDEC/MF/VAAPI=1`, `TELINHA_SEM_HWDEC_ALT=1` (sem decoder de
 placa que não seja NVIDIA), `TELINHA_ATUALIZACAO_URL=http://…` (GitHub de
 mentira), `TELINHA_VERSAO_TESTE=9.9.9` (finge outra versão na sala),

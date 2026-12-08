@@ -21,7 +21,7 @@ pub const version: u16 = 7;
 /// O anterior (servidor e app ainda falam com ele; o servidor pode recusar).
 pub const version_old: u16 = 6;
 /// Versão do app (vai no hello/welcome/members pra avisar quem está desatualizado).
-pub const app_version = "3.11.0";
+pub const app_version = "3.11.1";
 pub const max_msg = 32 * 1024 * 1024;
 /// Marcador em claro no lugar do tamanho: "senha errada" (o servidor não
 /// conseguiu decifrar a primeira mensagem).
@@ -690,6 +690,24 @@ pub const AckWindow = struct {
     pub fn excessUs(w: *const AckWindow, now: u64, default_base: u64) u64 {
         if (w.len == cap) return std.math.maxInt(u32); // nada confirmado há um tempão
         return w.oldestAgeUs(now) -| w.baseUs(default_base);
+    }
+
+    /// Quadros que não chegam mais: o mais velho está sem confirmação há mais
+    /// que o prazo do UDP (2 s; com IDR a caminho, 6 s: um IDR grande num link
+    /// lento leva até 5 s) e um ping mandado depois dele já voltou (pelo TCP
+    /// ele teria chegado antes do ping: foi pelo UDP e se perdeu). O fim de uma
+    /// rajada que some no UDP o servidor nem sabe que existiu, e sem quadro
+    /// novo ninguém pede de volta. Esquece a janela inteira (a confirmação é
+    /// cumulativa: nada depois dele foi confirmado) e diz quantos eram.
+    /// `answered_ping_at`: quando saiu o ping mais novo que já voltou.
+    pub fn forgetLost(w: *AckWindow, now: u64, answered_ping_at: u64) usize {
+        if (w.len == 0) return 0;
+        const oldest = w.times[w.head];
+        const limit: u64 = if (w.key_pending) 6_000_000 else 2_000_000;
+        if (now -| oldest < limit or answered_ping_at <= oldest) return 0;
+        const n = w.len;
+        w.reset();
+        return n;
     }
 };
 

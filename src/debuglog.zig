@@ -5,8 +5,9 @@
 //! do PC inteiro). O arquivo fica na pasta de configuração e dá pra mandar
 //! pelo gofile.io (sai um link) ou por um webhook (Discord etc.).
 //!
-//! Tudo vai pela saída de erro do processo, desviada pro arquivo: o que o C,
-//! os drivers e as bibliotecas já imprimem entra junto.
+//! Tudo vai pela saída de erro do processo, desviada pra um cano que uma
+//! thread só do log grava no arquivo (quem escreve nunca espera o disco): o
+//! que o C, os drivers e as bibliotecas já imprimem entra junto.
 const std = @import("std");
 const c = @cImport(@cInclude("debugsys.h"));
 const sync = @import("sync.zig");
@@ -64,6 +65,12 @@ pub fn stop() void {
     sync.debug_flag.store(false, .release);
     c.dbg_set_env(0);
     _ = c.dbg_restore_stderr();
+}
+
+/// Espera a thread do log gravar no arquivo o que já foi escrito (o log
+/// passa por um cano: ver dbg_redirect_stderr). Antes de ler o arquivo e de fechar.
+pub fn flush() void {
+    c.dbg_log_flush(500);
 }
 
 /// Uma linha no log (com a hora desde que ligou).
@@ -175,6 +182,43 @@ pub const Usage = struct {
     pub const Thread = struct { name: [32]u8, len: usize, pct: f32 };
 };
 
+/// Os números da interface que vão na linha "cpu" (a thread da amostra escreve).
+pub const UiNumbers = struct {
+    fps: f32, // quadros por segundo
+    fast_fps: f32, // desses, só de vídeo
+    build_ms_s: f32, // montando a interface, ms por segundo
+    work_ms: f32, // trabalho por quadro (média e máximo)
+    work_max_ms: f32,
+    swap_ms: f32, // esperando o vsync (média e máximo)
+    swap_max_ms: f32,
+};
+
+var sample_busy: std.atomic.Value(bool) = .init(false);
+
+/// CPU e memória numa thread de vida curta, que escreve a linha "cpu" com os
+/// números da interface. No Windows a lista de threads é do sistema inteiro
+/// (CreateToolhelp32Snapshot): ~85 ms a cada 2 s na thread da interface num
+/// Xeon de 28 núcleos (log do NEGONA, 08/12). `ui == null`: só zera as contas.
+pub fn sampleAsync(ui: ?UiNumbers) void {
+    if (sample_busy.swap(true, .acq_rel)) return; // a anterior ainda está medindo
+    sync.spawn(sampleJob, .{ui}) catch sample_busy.store(false, .release);
+}
+
+fn sampleJob(ui: ?UiNumbers) void {
+    defer sample_busy.store(false, .release);
+    const u = usage();
+    const n = ui orelse return;
+    var tb: [256]u8 = undefined;
+    var tl: usize = 0;
+    for (u.top[0..u.n_top]) |t| {
+        const w = std.fmt.bufPrint(tb[tl..], " {s}={d:.0}%", .{ t.name[0..t.len], t.pct }) catch break;
+        tl += w.len;
+    }
+    line("cpu app={d:.0}% (100% = 1 núcleo) pc={d:.0}% | ram app={d} MB, livre={d} MB | interface {d:.1} q/s ({d:.1} só de vídeo, montagem {d:.1} ms/s), trabalho {d:.1} ms/quadro (máx {d:.1}), vsync {d:.1} ms (máx {d:.1}){s}{s}", .{
+        u.proc_pct, u.sys_pct, u.rss_mb, u.ram_free_mb, n.fps, n.fast_fps, n.build_ms_s, n.work_ms, n.work_max_ms, n.swap_ms, n.swap_max_ms, if (tl > 0) " | threads:" else "", tb[0..tl],
+    });
+}
+
 var last_ms: u64 = 0;
 var last_proc_ms: u64 = 0;
 var last_sys_total: u64 = 0;
@@ -182,7 +226,7 @@ var last_sys_idle: u64 = 0;
 var last_threads: [256]struct { tid: u32, ticks: u64 } = undefined;
 var n_last_threads: usize = 0;
 
-pub fn usage() Usage {
+fn usage() Usage {
     var u: Usage = .{};
     const now = sync.nowMs();
     const dt_ms = @max(1, now -| last_ms);
@@ -428,6 +472,7 @@ pub fn validUrl(u: []const u8) bool {
 fn sendJob(j: *Job) void {
     defer gpa.destroy(j);
     line("enviando o log ({s})", .{@tagName(j.method)});
+    flush(); // o que ainda estava no cano (até esta linha) vai junto
     // cópia do fim do log (o arquivo continua sendo escrito)
     var pb: [600]u8 = undefined;
     const p = path(&pb) orelse return setResult(.failed, "sem pasta de configuração");

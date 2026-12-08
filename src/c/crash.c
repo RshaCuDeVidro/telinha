@@ -17,6 +17,13 @@
 #include <stdint.h>
 #include <string.h>
 
+// o fim do log de depuração ainda no cano (ver debugsys.c): grava antes de
+// morrer. Fraca: só existe quando o log vai junto no binário
+__attribute__((weak)) void dbg_log_flush(int timeout_ms);
+static void flush_log(void) {
+    if (dbg_log_flush) dbg_log_flush(300);
+}
+
 static char g_path[1024];
 static char g_info[1536];
 // o que o app estava fazendo (transmitindo pela placa, assistindo 2...): muda
@@ -144,6 +151,7 @@ static LONG WINAPI on_exception(EXCEPTION_POINTERS *ep) {
     CloseHandle(h);
     // relatório escrito: fecha sem a janela "parou de funcionar" do Windows
     // (o telinha pergunta na próxima abertura)
+    flush_log();
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
@@ -178,6 +186,7 @@ void crash_note(const char *msg) {
         put(h, "\r\n");
     }
     CloseHandle(h);
+    flush_log();
 }
 
 #else // Linux
@@ -287,6 +296,7 @@ static void on_signal(int sig, siginfo_t *si, void *uc) {
             close(fd);
         }
     }
+    flush_log();
     // SA_RESETHAND: o tratador padrão volta; o sinal de novo derruba de vez
     raise(sig);
 }
@@ -326,6 +336,7 @@ void crash_note(const char *msg) {
     }
     put(fd, "\n");
     close(fd);
+    flush_log();
 }
 #endif
 

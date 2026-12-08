@@ -2,6 +2,25 @@
 
 <sub>[🇺🇸 English](CHANGELOG.md) · [🇧🇷 Português](CHANGELOG.pt.md)</sub>
 
+## 3.11.1
+
+Fixes from the logs of December 8: a stream stuck at 0 fps, a window that froze for seconds and a game mod running inside telinha. Same protocol (7); the server doesn't need updating.
+
+### Highlights
+
+- 📺 **Streams no longer get stuck at 0 fps**: if UDP lost the last frames of a burst (a Wi-Fi hiccup of under a second is enough), the server never knew they existed and never confirmed them. The streamer took it as congestion forever, skipped every frame, and viewers kept a frozen picture until the stream was stopped and started again. Now those frames are written off after 2 s and the stream picks up again from a keyframe.
+- 🧊 **The window no longer freezes with the log on**: every log line went straight to disk from the thread that wrote it; when Windows held the write (antivirus, a busy disk), the interface froze for up to 12 s (and capture could stop with it). Now the log has a thread of its own. Rooms that collect logs turn it on for everyone, so this hit anyone in them.
+- 🛡️ **DLLs only from the system folder**: Windows looked for system DLLs (dwmapi.dll, d3d11.dll, xinput...) next to telinha.exe first, so a game mod left in the same folder (UE4SS, in one of the logs) ran inside telinha, taking 8 cores for 30 s. Now they only come from the system folder.
+
+<!-- detalhes -->
+
+### All changes
+
+- **Streaming** (`sharer.zig`, `proto.zig`, `client.zig`): `AckWindow.forgetLost`: a frame unconfirmed for 2 s (6 s with a keyframe on the way), after a ping sent later has already come back, was lost on UDP; the window is forgotten and the stream restarts with an IDR. While skipping frames, the log shows the congestion and the current bitrate (it showed the values from when the last frame went out), and a line says why nothing has left the encoder for 3 s. Test hook `TELINHA_UDP_APAGAO=s/ms` (all outgoing UDP disappears for ms milliseconds, s seconds after opening).
+- **Debug log** (`debugsys.c`, `debuglog.zig`): stderr goes into a 1 MB pipe that the "log" thread writes to the file; turning the log on and off only changes where that thread writes (before, the handle changed, and Zig, which on Windows keeps the stderr handle from its first line, could end up writing to a closed handle). The log is flushed before sending, on exit and on a crash. CPU and memory sampling (on Windows, a snapshot of every thread in the system: ~85 ms every 2 s on a 28-core Xeon) moved off the interface to a short-lived thread, which writes the "cpu" line. On Linux, the app restarted after an update gets the original stderr back.
+- **Windows** (`dllpath_win.c`): the executable's imports use `DependentLoadFlags = LOAD_LIBRARY_SEARCH_SYSTEM32` (Windows 10 1607+), and `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)` at startup covers DLLs loaded by name later (GLFW, Media Foundation, NVENC).
+- **Tests**: unit test for `forgetLost`; QA `transmissao_volta_do_apagao` (on 3.11.0: 0 frames for 12 s after 0.8 s without UDP).
+
 ## 3.11.0
 
 A brand-new layout from end to end, the way everyone already knows (video in the middle, labelled controls at the bottom, chat and people in a side panel), with new colors: the **Husky** theme. Themes as files, easier to read and to update. Same protocol (7); update the server too: it gains `--versao-minima`, tells outdated apps to update and switches chat and call in a single request.

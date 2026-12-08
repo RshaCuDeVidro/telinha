@@ -238,6 +238,7 @@ int upd_reexec(const char *self, int after_update) {
 #include <sys/wait.h>
 #include <unistd.h>
 extern char **environ;
+__attribute__((weak)) int dbg_orig_stderr(void); // debugsys.c (só no app)
 
 int upd_self_path(char *out, int cap) {
     ssize_t n = readlink("/proc/self/exe", out, (size_t)cap - 1);
@@ -345,9 +346,14 @@ int upd_relaunch(const char *self) {
     // conexão com a sala ficaria aberta nele e a pessoa "não sairia")
     long maxfd = sysconf(_SC_OPEN_MAX);
     if (maxfd < 0 || maxfd > 65536) maxfd = 65536;
+    // log de depuração ligado: o 2 é o cano da thread do log, que some com
+    // este processo (o novo morreria de SIGPIPE na primeira linha): volta a
+    // saída de erro de antes. Fraca: o servidor não tem o log (debugsys.c)
+    const int orig_err = dbg_orig_stderr ? dbg_orig_stderr() : -1;
     pid_t pid = fork();
     if (pid < 0) return -1;
     if (pid == 0) {
+        if (orig_err >= 0) dup2(orig_err, 2);
         for (int fd = 3; fd < maxfd; fd++) close(fd);
         execve(self, argv, envp);
         _exit(127);

@@ -100,6 +100,12 @@ fila e conta como atraso, como antes). Perdeu pedaço: NACK e reenvio só dele;
 perdeu de vez: o decoder pede IDR, como no TCP quando um quadro chega
 estragado. Teste com 5% de perda nos dois sentidos (`TELINHA_UDP_PERDA=5`,
 `run_qa.py udp_com_perda`): nenhuma mensagem perdida de vez, ~50 ms de atraso.
+A única perda que quem recebe não enxerga é o fim de uma rajada (nada veio
+depois dela): quem manda repete a última mensagem uma vez, e quadros ainda sem
+confirmação depois de 2 s, quando um ping mandado depois já voltou, são dados
+como perdidos e a transmissão recomeça num IDR (antes da 3.11.1 quem
+transmitia achava que era congestionamento pra sempre e ficava em 0 q/s;
+`run_qa.py transmissao_volta_do_apagao`).
 
 ## Codec: H.264 sempre, HEVC (ou AV1) quando todo mundo pode
 

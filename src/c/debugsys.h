@@ -19,6 +19,13 @@ typedef struct dbg_stats {
 int dbg_redirect_stderr(const char *path_utf8);
 // Volta a saída de erro pra onde estava antes do primeiro desvio.
 int dbg_restore_stderr(void);
+// Espera a thread do log gravar o que já está no cano (até `timeout_ms`):
+// antes de ler o arquivo, de fechar o app ou de cair.
+void dbg_log_flush(int timeout_ms);
+// Linux: a saída de erro de antes do log (-1 = não desviou). Um filho que vai
+// viver mais que o app (reiniciar depois de atualizar) põe ela no 2: o cano
+// some com o app e escrever nele derrubaria o filho (SIGPIPE).
+int dbg_orig_stderr(void);
 // Liga TELINHA_DEBUG pro processo (o C lê na hora). Uma vez só; desligar não
 // mexe no ambiente (ver debugsys.c).
 void dbg_set_env(int on);

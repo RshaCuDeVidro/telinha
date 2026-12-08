@@ -100,7 +100,12 @@ the queue and counts as delay, as before). A piece lost: NACK and resend just
 that piece; lost for good: the decoder asks for an IDR, as on TCP when a frame
 arrives damaged. Tested with 5% loss in both directions
 (`TELINHA_UDP_PERDA=5`, `run_qa.py udp_com_perda`): no message lost for good,
-~50 ms of delay.
+~50 ms of delay. The one loss the receiver can't see is the end of a burst
+(nothing came after it): the sender repeats the last message once, and frames
+still unacknowledged after 2 s, once a ping sent later has come back, are
+written off and the stream restarts from an IDR (before 3.11.1 the sender took
+it as congestion forever and stayed at 0 fps; `run_qa.py
+transmissao_volta_do_apagao`).
 
 ## Codec: H.264 always, HEVC (or AV1) when everyone can
 

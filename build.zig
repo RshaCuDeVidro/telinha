@@ -671,6 +671,8 @@ fn app(b: *std.Build, deps: Deps, target: std.Build.ResolvedTarget, optimize: st
     if (is_windows) {
         mod.addIncludePath(deps.glfw.path("include"));
         mod.linkLibrary(glfwWindows(b, deps, target, optimize));
+        // DLL do sistema só da pasta do sistema (nada largado do lado do .exe roda dentro do app)
+        mod.addCSourceFile(.{ .file = b.path("src/c/dllpath_win.c"), .flags = &.{"-O2"} });
         mod.addCSourceFile(.{ .file = b.path("src/c/capture_win.c"), .flags = &.{"-O2"} });
         mod.addCSourceFile(.{ .file = b.path("src/c/d3dvp_win.c"), .flags = &.{"-O2"} });
         mod.addCSourceFile(.{ .file = b.path("src/c/camera_win.c"), .flags = &.{"-O2"} });

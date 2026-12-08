@@ -2,6 +2,25 @@
 
 <sub>[🇺🇸 English](CHANGELOG.md) · [🇧🇷 Português](CHANGELOG.pt.md)</sub>
 
+## 3.11.1
+
+Correções que saíram das logs de 08/12: transmissão presa em 0 q/s, janela que congelava por segundos e mod de jogo rodando dentro do telinha. Mesmo protocolo (7); o servidor não precisa atualizar.
+
+### Destaques
+
+- 📺 **Transmissão não fica mais presa em 0 q/s**: se o UDP perdia os últimos quadros de uma rajada (um soluço de menos de um segundo no Wi-Fi já basta), o servidor nem sabia que eles existiam e nunca confirmava. Quem transmitia achava que era congestionamento pra sempre, pulava todo quadro, e quem assistia ficava com a imagem parada até a transmissão parar e começar de novo. Agora esses quadros são dados como perdidos em 2 s e a transmissão volta de um quadro-chave.
+- 🧊 **A janela não congela mais com o log ligado**: cada linha do log ia direto pro disco, na thread de quem escreveu; quando o Windows segurava a escrita (antivírus, disco ocupado), a interface travava até 12 s (e a captura podia parar junto). Agora o log tem uma thread só dele. Salas que coletam logs ligam o log pra todo mundo, então isso pegava qualquer um nelas.
+- 🛡️ **DLL só da pasta do sistema**: o Windows procurava as DLLs do sistema (dwmapi.dll, d3d11.dll, xinput...) primeiro do lado do telinha.exe, e um mod de jogo largado na mesma pasta (o UE4SS, numa das logs) rodava dentro do telinha, ocupando 8 núcleos por 30 s. Agora elas vêm só da pasta do sistema.
+
+<!-- detalhes -->
+
+### Todas as mudanças
+
+- **Transmissão** (`sharer.zig`, `proto.zig`, `client.zig`): `AckWindow.forgetLost`: quadro sem confirmação há 2 s (6 s com um quadro-chave a caminho) depois de um ping mandado depois dele já ter voltado foi perdido no UDP; a janela é esquecida e a transmissão recomeça num IDR. Pulando quadro, o log mostra o congestionamento e a taxa de agora (mostrava os de quando saiu o último quadro), e uma linha diz por que nada saiu do encoder em 3 s. Gancho de teste `TELINHA_UDP_APAGAO=s/ms` (todo o UDP de saída some por ms milissegundos, s segundos depois de abrir).
+- **Log de depuração** (`debugsys.c`, `debuglog.zig`): a saída de erro vai prum cano de 1 MB que a thread "log" grava no arquivo; ligar e desligar o log só troca pra onde ela grava (antes o handle mudava, e o Zig, que no Windows guarda o handle da saída de erro na primeira linha, podia ficar escrevendo num handle fechado). O log é esvaziado antes de mandar, ao fechar e ao cair. A amostra de CPU e memória (no Windows, uma foto de todas as threads do sistema: ~85 ms a cada 2 s num Xeon de 28 núcleos) saiu da interface pra uma thread curta, que escreve a linha "cpu". No Linux, o app reiniciado depois de atualizar volta pra saída de erro de antes.
+- **Windows** (`dllpath_win.c`): as importações do executável usam `DependentLoadFlags = LOAD_LIBRARY_SEARCH_SYSTEM32` (Windows 10 1607+), e o `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)` no começo cobre as DLLs carregadas pelo nome depois (GLFW, Media Foundation, NVENC).
+- **Testes**: unidade do `forgetLost`; QA `transmissao_volta_do_apagao` (na 3.11.0: 0 quadros por 12 s depois de 0,8 s sem UDP).
+
 ## 3.11.0
 
 Layout novo de ponta a ponta, no jeito que todo mundo já conhece (vídeo no meio, controles com nome embaixo, chat e pessoas num painel do lado), com cores novas: o tema **Husky**. Temas em arquivo, mais fácil de ler e de atualizar. Mesmo protocolo (7); atualize o servidor também: ele ganha o `--versao-minima`, avisa quem está com o app atrasado e troca chat e call com um pedido só.
