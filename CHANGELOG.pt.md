@@ -2,6 +2,23 @@
 
 <sub>[🇺🇸 English](CHANGELOG.md) · [🇧🇷 Português](CHANGELOG.pt.md)</sub>
 
+## 3.11.2
+
+Correções de travamento no fallback UDP → TCP e captura de VoIP (como o voice chat do LoL) no Windows. Mesmo protocolo (7); atualizar o servidor também ativa o desligamento imediato do UDP via `bye` e o destravamento mais rápido do `draining`.
+
+### Destaques
+
+- 📡 **Fallback UDP → TCP funciona de verdade**: quando o UDP perdia muitas mensagens e o cliente voltava pro TCP por 60 s, ele ainda respondia NACKs pelo socket UDP, o que mantinha o servidor achando que o UDP estava vivo e continuando a mandar vídeo pelo caminho quebrado. Agora o cliente avisa o servidor (`bye`), limpa pendências e silencia o UDP de verdade durante o molho.
+- 🧊 **Menos congelamentos ao perder quadro no UDP**: no servidor, a espera de drenagem (`draining`) de um espectador no UDP agora usa prazo de 500 ms em vez de 3 s (quadro perdido no UDP nunca recebe ACK).
+- 🎙️ **Voice chat do LoL e outros VoIPs no áudio do Windows**: a lista e a captura de áudio por programa agora enxergam também o dispositivo de comunicação padrão (`eCommunications`), priorizam sessões ativas com o mesmo nome e não bloqueiam mais processos pai (como `RiotClientServices`/`LeagueClient` sobre `League of Legends`) ao usar exclusões de áudio.
+
+<!-- detalhes -->
+
+### Todas as mudanças
+
+- **UDP** (`udp.zig`, `client.zig`, `server.zig`): novo pacote `P.bye` / `Event.bye` e `Endpoint.dropPending()`; ao desligar o UDP por perda excessiva, o cliente envia `bye`, limpa envio/recepção pendentes e ignora pacotes/ticks durante o período de molho (`udp_off_until`), zerando `lost_mark` ao reconectar. O servidor desativa o UDP imediatamente ao receber `bye` (compatível com clientes/servidores antigos). `Flow.drained` usa limite de `500 ms` no UDP (`3 s` no TCP). Teste unitário para `sendBye` e `dropPending`.
+- **Áudio no Windows** (`audio_apps_win.c`): `list_sessions` enumera `eConsole` e `eCommunications` (sem duplicar quando apontam pro mesmo dispositivo) e prefere PID com `AudioSessionStateActive` na deduplicação por nome. `audio_mix_pids` agora só bloqueia ancestrais do próprio `telinha` ou de apps excluídos, e remove filhos já cobertos por um ancestral seguro (capturando VoIP do processo pai + som do jogo sem duplicar).
+
 ## 3.11.1
 
 Correções que saíram das logs de 08/12: transmissão presa em 0 q/s, janela que congelava por segundos e mod de jogo rodando dentro do telinha. Mesmo protocolo (7); o servidor não precisa atualizar.

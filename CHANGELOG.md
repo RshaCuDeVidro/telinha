@@ -2,6 +2,23 @@
 
 <sub>[🇺🇸 English](CHANGELOG.md) · [🇧🇷 Português](CHANGELOG.pt.md)</sub>
 
+## 3.11.2
+
+Fixes for the UDP → TCP fallback getting stuck and Windows VoIP audio capture (such as League of Legends voice chat). Same protocol (7); updating the server also enables instant UDP teardown via `bye` and faster UDP `draining` recovery.
+
+### Highlights
+
+- 📡 **UDP → TCP fallback actually switches**: when UDP dropped too many messages and the client fell back to TCP for 60 s, it kept sending NACKs over UDP, which refreshed the server's timeout and kept the server sending video over the broken UDP path. The client now sends a `bye`, drops pending UDP state, and stays silent while muted.
+- 🧊 **Shorter stalls on UDP frame loss**: on the server, viewer `draining` now times out after 500 ms on UDP instead of 3 s (a frame lost on UDP will never be ACKed).
+- 🎙️ **LoL voice chat and VoIP audio on Windows**: per-app audio listing and capture now enumerate the default communications device (`eCommunications`) in addition to `eConsole`, prefer active sessions when deduplicating by process name, and no longer block parent processes (such as `RiotClientServices`/`LeagueClient` over `League of Legends`) when audio exclusions are configured.
+
+<!-- detalhes -->
+
+### All changes
+
+- **UDP** (`udp.zig`, `client.zig`, `server.zig`): added `P.bye` / `Event.bye` and `Endpoint.dropPending()`; when disabling UDP due to packet loss, the client sends `bye`, clears pending send/receive state, skips `handle()`/`tick()` while muted (`udp_off_until`), and resets `lost_mark` on `hello_ok`. The server drops UDP immediately on `bye` (backwards compatible with older peers). `Flow.drained` uses a `500 ms` timeout on UDP (`3 s` on TCP). Added unit test for `sendBye` and `dropPending`.
+- **Windows audio** (`audio_apps_win.c`): `list_sessions` enumerates both `eConsole` and `eCommunications` (skipping duplicates when both map to the same endpoint) and prefers `AudioSessionStateActive` PIDs when deduplicating by name. `audio_mix_pids` now only blocks ancestors of `telinha` or excluded apps, then drops children already covered by a safe ancestor so parent VoIP and child game audio are captured together without duplication.
+
 ## 3.11.1
 
 Fixes from the logs of December 8: a stream stuck at 0 fps, a window that froze for seconds and a game mod running inside telinha. Same protocol (7); the server doesn't need updating.

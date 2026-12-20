@@ -1503,6 +1503,11 @@ pub const Client = struct {
                 const lost = l.ep.stats.lost_msgs;
                 if (lost -% lost_mark >= 5) {
                     l.active.store(false, .release);
+                    l.ep.dropPending();
+                    // avisa o servidor pra voltar pro TCP na hora (2x contra perda);
+                    // servidor antigo ignora o bye e cai pro TCP pelos 6 s de silêncio
+                    l.ep.sendBye(wire);
+                    l.ep.sendBye(wire);
                     udp_off_until = now + 60_000;
                     hellos = 0;
                     if (debugEnabled()) std.debug.print("[telinha] UDP perdendo {d} mensagens em 10 s: TCP por 60 s\n", .{lost -% lost_mark});
@@ -1510,8 +1515,10 @@ pub const Client = struct {
                 lost_mark = lost;
                 lost_since = now;
             }
-            if (!l.isActive() and now < udp_off_until) {
-                // de molho: nem hello
+            const muted = !l.isActive() and now < udp_off_until;
+            if (muted) {
+                // de molho: nem hello, nem ping, nem NACK (mandar NACK renovava
+                // o last_rx_ms no servidor e ele nunca voltava pro TCP)
             } else if (!l.isActive()) {
                 // no começo, rápido; depois de desistir, de vez em quando
                 const every: u64 = if (hellos < 12) 250 else 3000;
@@ -1525,17 +1532,22 @@ pub const Client = struct {
                 last_ping = now;
                 if (now -| l.ep.last_rx_ms.load(.monotonic) > 5000) {
                     l.active.store(false, .release); // a escritora volta pro TCP
+                    l.ep.dropPending();
                     hellos = 0;
                     if (debugEnabled()) std.debug.print("[telinha] UDP parou de responder: voltando pro TCP\n", .{});
                 }
             }
             if (net.udpRecvFrom(l.sock, &buf, null)) |n| {
-                if (l.ep.handle(wire, buf[0..n], deliverUdp, cl) == .hello_ok and !l.isActive()) {
-                    l.active.store(true, .release);
-                    if (debugEnabled()) std.debug.print("[telinha] vídeo e som por UDP (RTT {d} ms)\n", .{l.ep.rttMs()});
+                if (!muted) {
+                    if (l.ep.handle(wire, buf[0..n], deliverUdp, cl) == .hello_ok and !l.isActive()) {
+                        l.active.store(true, .release);
+                        lost_mark = l.ep.stats.lost_msgs;
+                        lost_since = sync.nowMs();
+                        if (debugEnabled()) std.debug.print("[telinha] vídeo e som por UDP (RTT {d} ms)\n", .{l.ep.rttMs()});
+                    }
                 }
             }
-            const busy = l.ep.busy();
+            const busy = !muted and l.ep.busy();
             if (busy and now - last_tick >= 10) {
                 last_tick = now;
                 l.ep.tick(wire, deliverUdp, cl);

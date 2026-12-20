@@ -39,7 +39,7 @@ const max_pending_bytes = 24 * 1024 * 1024;
 /// Canal sem ordem (som, voz: cada um tem a própria sequência).
 pub const unordered: u32 = 0xFFFF_FFFF;
 
-const P = enum(u8) { hello = 1, hello_ok = 2, ping = 3, pong = 4, data = 5, nack = 6, _ };
+const P = enum(u8) { hello = 1, hello_ok = 2, ping = 3, pong = 4, data = 5, nack = 6, bye = 7, _ };
 
 /// Por onde sai o datagrama: socket conectado (cliente) ou endereço (servidor).
 pub const Wire = struct {
@@ -67,7 +67,7 @@ pub fn peekToken(pkt: []const u8) ?u32 {
     return std.mem.readInt(u32, pkt[1..5], .little);
 }
 
-pub const Event = enum { none, hello, hello_ok };
+pub const Event = enum { none, hello, hello_ok, bye };
 
 /// Mensagem remontada, pronta pra ir pro tratamento normal (tipo + payload).
 pub const Deliver = *const fn (ctx: *anyopaque, typ: proto.Type, payload: []const u8) void;
@@ -201,6 +201,25 @@ pub const Endpoint = struct {
         };
     }
 
+    /// Esquece tudo o que estava pendente (envio e recepção) ao desligar o UDP.
+    pub fn dropPending(ep: *Endpoint) void {
+        ep.mutex.lock();
+        defer ep.mutex.unlock();
+        for (&ep.sent) |*x| if (x.msg) |m| {
+            m.release();
+            x.msg = null;
+        };
+        for (ep.tx.items) |*t| t.tail_done = true;
+        for (ep.partials.items) |p| p.free();
+        ep.partials.clearRetainingCapacity();
+        for (ep.rx.items) |*ch| {
+            for (ch.held.items) |h| gpa.free(h.data);
+            ch.held.clearRetainingCapacity();
+            ch.gap_ms = 0;
+            ch.asked_ms = 0;
+        }
+    }
+
     /// Tem trabalho com prazo (pedaço faltando, mensagem esperando a vez)?
     /// Sem isso, ninguém precisa acordar a cada 10 ms.
     pub fn busy(ep: *Endpoint) bool {
@@ -264,6 +283,10 @@ pub const Endpoint = struct {
 
     pub fn sendHello(ep: *Endpoint, wire: Wire) void {
         ep.seal(wire, &.{@intFromEnum(P.hello)});
+    }
+
+    pub fn sendBye(ep: *Endpoint, wire: Wire) void {
+        ep.seal(wire, &.{@intFromEnum(P.bye)});
     }
 
     pub fn sendPing(ep: *Endpoint, wire: Wire) void {
@@ -412,6 +435,7 @@ pub const Endpoint = struct {
             switch (@as(P, @enumFromInt(inner[0]))) {
                 .hello => ev = .hello,
                 .hello_ok => ev = .hello_ok,
+                .bye => ev = .bye,
                 .ping => if (body.len >= 8) {
                     var b: [9]u8 = undefined;
                     b[0] = @intFromEnum(P.pong);
@@ -1074,4 +1098,36 @@ test "udp: envio de outra thread mais novo que o relógio do tick não estoura a
     };
     var dummy: TestSide = .{};
     pr.a.tick(wa, TestSide.deliver, &dummy);
+}
+
+test "udp: bye avisa o outro lado e dropPending limpa tudo o que estava pendente" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var pr = try testPair(0);
+    defer {
+        pr.a.destroy();
+        pr.b.destroy();
+        net.close(pr.sa);
+        net.close(pr.sb);
+    }
+    const addr_b = localAddr(net.localPortOf(pr.sb));
+    const addr_a = localAddr(net.localPortOf(pr.sa));
+    const wa: Wire = .{ .sock = pr.sa, .to = &addr_b };
+    const wb: Wire = .{ .sock = pr.sb, .to = &addr_a };
+    net.setRecvTimeout(pr.sb, 50);
+    const m = try proto.Msg.alloc(.frame, 3000);
+    defer m.release();
+    m.from = 0x42;
+    @memset(m.payload(), 3);
+    try std.testing.expect(pr.a.sendMsg(wa, m, 0x42));
+    try std.testing.expect(pr.a.busy());
+    pr.a.dropPending();
+    try std.testing.expect(!pr.a.busy());
+    pr.a.sendBye(wa);
+    var buf: [2048]u8 = undefined;
+    var dummy: TestSide = .{};
+    var saw_bye = false;
+    while (net.udpRecvFrom(pr.sb, &buf, null)) |n| {
+        if (pr.b.handle(wb, buf[0..n], TestSide.deliver, &dummy) == .bye) saw_bye = true;
+    }
+    try std.testing.expect(saw_bye);
 }

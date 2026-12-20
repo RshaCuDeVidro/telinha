@@ -347,10 +347,13 @@ const Flow = struct {
         return repeated;
     }
 
-    /// O atraso antigo já escoou? (desiste de esperar depois de 3 s)
-    fn drained(f: *Flow, now_us: u64) bool {
+    /// O atraso antigo já escoou? No UDP não existe fila do kernel acumulando
+    /// atrás — um quadro perdido nunca vai ser confirmado — então o prazo é
+    /// curto (500 ms); no TCP desiste depois de 3 s.
+    fn drained(f: *Flow, now_us: u64, on_udp: bool) bool {
         if (f.win.len == 0) return true;
-        if (f.win.oldestAgeUs(now_us) > 3_000_000) {
+        const limit: u64 = if (on_udp) 500_000 else 3_000_000;
+        if (f.win.oldestAgeUs(now_us) > limit) {
             f.win.reset();
             return true;
         }
@@ -962,6 +965,14 @@ pub const Server = struct {
                     const l = cn.udp.load(.acquire).?;
                     const before = l.ep.last_rx_ms.load(.monotonic);
                     const ev = l.ep.handle(.{ .sock = sock, .to = &from }, buf[0..n], deliverUdp, cn);
+                    if (ev == .bye) {
+                        if (l.isActive()) {
+                            l.active.store(false, .release);
+                            l.ep.dropPending();
+                            s.log("{s}: UDP desligado pelo cliente, voltando pro TCP", .{cn.nameSlice()});
+                        }
+                        continue;
+                    }
                     // decifrou: é ele mesmo. Endereço novo (NAT mudou)? passa a usar esse
                     if (ev == .hello or l.ep.last_rx_ms.load(.monotonic) != before) {
                         var cur: net.UdpAddr = .{};
@@ -1096,7 +1107,8 @@ pub const Server = struct {
                     // pouco: pode estar subindo ainda (upload lento), não pede outro
                     if (now_ms -| ss.last_frame_ms < 1000 or now_ms -| ss.last_keyreq_ms < 2000) continue;
                     if (f.draining) {
-                        if (!f.drained(now_us)) continue;
+                        const on_udp = if (o.udp.load(.acquire)) |l| l.isActive() else false;
+                        if (!f.drained(now_us, on_udp)) continue;
                         f.draining = false;
                     }
                     if (now_ms >= f.resync_after_ms) s.requestKey(f.stream, false);
@@ -4143,7 +4155,8 @@ pub const Server = struct {
                 // depois de atrasar, o IDR só sai quando o que já foi enviado
                 // chegar (senão ele fica na fila atrás do atraso)
                 if (f.draining) {
-                    if (!f.drained(now_us)) continue;
+                    const on_udp = if (o.udp.load(.acquire)) |l| l.isActive() else false;
+                    if (!f.drained(now_us, on_udp)) continue;
                     f.draining = false;
                 }
                 if (!is_key) {

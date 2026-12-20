@@ -37,52 +37,84 @@ static int process_name(DWORD pid, char *out, int cap) {
     return WideCharToMultiByte(CP_UTF8, 0, base, -1, out, cap, NULL, NULL) > 0;
 }
 
-// Sessões de áudio tocando agora (sem o telinha). dedup = um por nome.
+// Sessões de áudio tocando agora (sem o telinha), tanto na saída padrão
+// (eConsole) quanto na de comunicação (eCommunications — onde VoIPs como o
+// voice do LoL costumam abrir). dedup = um por nome (priorizando sessão ativa).
 static int list_sessions(audio_app *out, int max, int dedup) {
     int n = 0;
+    unsigned char active[64] = {0};
     const HRESULT init = CoInitializeEx(NULL, COINIT_MULTITHREADED);
     IMMDeviceEnumerator *en = NULL;
-    IMMDevice *dev = NULL;
-    IAudioSessionManager2 *mgr = NULL;
-    IAudioSessionEnumerator *sessions = NULL;
+    LPWSTR first_id = NULL;
     if (FAILED(CoCreateInstance(&G_CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &G_IID_IMMDeviceEnumerator, (void **)&en))) goto done;
-    if (FAILED(IMMDeviceEnumerator_GetDefaultAudioEndpoint(en, eRender, eConsole, &dev))) goto done;
-    if (FAILED(IMMDevice_Activate(dev, &G_IID_IAudioSessionManager2, CLSCTX_ALL, NULL, (void **)&mgr))) goto done;
-    if (FAILED(IAudioSessionManager2_GetSessionEnumerator(mgr, &sessions))) goto done;
-    int count = 0;
-    IAudioSessionEnumerator_GetCount(sessions, &count);
     const DWORD self = GetCurrentProcessId();
-    for (int i = 0; i < count && n < max; i++) {
-        IAudioSessionControl *ctl = NULL;
-        IAudioSessionControl2 *ctl2 = NULL;
-        if (FAILED(IAudioSessionEnumerator_GetSession(sessions, i, &ctl))) continue;
-        if (SUCCEEDED(IAudioSessionControl_QueryInterface(ctl, &G_IID_IAudioSessionControl2, (void **)&ctl2))) {
-            DWORD pid = 0;
-            AudioSessionState st = AudioSessionStateExpired;
-            IAudioSessionControl2_GetProcessId(ctl2, &pid);
-            IAudioSessionControl_GetState(ctl, &st);
-            // 0 = sons do sistema; sessões expiradas = programa que já parou
-            if (pid != 0 && pid != self && st != AudioSessionStateExpired) {
-                char name[64];
-                if (process_name(pid, name, sizeof name)) {
-                    int dup = 0;
-                    for (int j = 0; j < n; j++)
-                        if (dedup ? _stricmp(out[j].name, name) == 0 : out[j].pid == pid) dup = 1;
-                    if (!dup) {
-                        snprintf(out[n].name, sizeof out[n].name, "%s", name);
-                        out[n].pid = pid;
-                        n++;
-                    }
-                }
+    static const ERole roles[2] = {eConsole, eCommunications};
+    for (int r = 0; r < 2; r++) {
+        IMMDevice *dev = NULL;
+        IAudioSessionManager2 *mgr = NULL;
+        IAudioSessionEnumerator *sessions = NULL;
+        LPWSTR dev_id = NULL;
+        if (FAILED(IMMDeviceEnumerator_GetDefaultAudioEndpoint(en, eRender, roles[r], &dev))) continue;
+        if (SUCCEEDED(IMMDevice_GetId(dev, &dev_id))) {
+            if (r == 0) {
+                first_id = dev_id;
+                dev_id = NULL;
+            } else if (first_id && wcscmp(first_id, dev_id) == 0) {
+                CoTaskMemFree(dev_id);
+                IMMDevice_Release(dev);
+                continue;
             }
-            IAudioSessionControl2_Release(ctl2);
         }
-        IAudioSessionControl_Release(ctl);
+        if (dev_id) CoTaskMemFree(dev_id);
+        if (SUCCEEDED(IMMDevice_Activate(dev, &G_IID_IAudioSessionManager2, CLSCTX_ALL, NULL, (void **)&mgr)) &&
+            SUCCEEDED(IAudioSessionManager2_GetSessionEnumerator(mgr, &sessions))) {
+            int count = 0;
+            IAudioSessionEnumerator_GetCount(sessions, &count);
+            for (int i = 0; i < count; i++) {
+                IAudioSessionControl *ctl = NULL;
+                IAudioSessionControl2 *ctl2 = NULL;
+                if (FAILED(IAudioSessionEnumerator_GetSession(sessions, i, &ctl))) continue;
+                if (SUCCEEDED(IAudioSessionControl_QueryInterface(ctl, &G_IID_IAudioSessionControl2, (void **)&ctl2))) {
+                    DWORD pid = 0;
+                    AudioSessionState st = AudioSessionStateExpired;
+                    IAudioSessionControl2_GetProcessId(ctl2, &pid);
+                    IAudioSessionControl_GetState(ctl, &st);
+                    // 0 = sons do sistema; sessões expiradas = programa que já parou
+                    if (pid != 0 && pid != self && st != AudioSessionStateExpired) {
+                        char name[64];
+                        if (process_name(pid, name, sizeof name)) {
+                            const int is_act = st == AudioSessionStateActive;
+                            int dup = -1;
+                            for (int j = 0; j < n; j++)
+                                if (dedup ? _stricmp(out[j].name, name) == 0 : out[j].pid == pid) {
+                                    dup = j;
+                                    break;
+                                }
+                            if (dup >= 0) {
+                                // mesmo nome: prefere o processo que está tocando agora
+                                if (dedup && is_act && dup < 64 && !active[dup]) {
+                                    out[dup].pid = pid;
+                                    active[dup] = 1;
+                                }
+                            } else if (n < max) {
+                                snprintf(out[n].name, sizeof out[n].name, "%s", name);
+                                out[n].pid = pid;
+                                if (n < 64) active[n] = (unsigned char)is_act;
+                                n++;
+                            }
+                        }
+                    }
+                    IAudioSessionControl2_Release(ctl2);
+                }
+                IAudioSessionControl_Release(ctl);
+            }
+        }
+        if (sessions) IAudioSessionEnumerator_Release(sessions);
+        if (mgr) IAudioSessionManager2_Release(mgr);
+        if (dev) IMMDevice_Release(dev);
     }
 done:
-    if (sessions) IAudioSessionEnumerator_Release(sessions);
-    if (mgr) IAudioSessionManager2_Release(mgr);
-    if (dev) IMMDevice_Release(dev);
+    if (first_id) CoTaskMemFree(first_id);
     if (en) IMMDeviceEnumerator_Release(en);
     if (SUCCEEDED(init)) CoUninitialize();
     return n;
@@ -108,11 +140,27 @@ static int in_list(const char *list, const char *name) {
 
 #define MAX_PROCS 4096
 
+static int is_descendant(DWORD child, DWORD anc, const DWORD *pids, const DWORD *parents, int np) {
+    DWORD cur = child;
+    for (int steps = 0; steps < 64; steps++) {
+        DWORD par = 0;
+        for (int m = 0; m < np; m++)
+            if (pids[m] == cur) {
+                par = parents[m];
+                break;
+            }
+        if (par == 0 || par == cur) return 0;
+        if (par == anc) return 1;
+        cur = par;
+    }
+    return 0;
+}
+
 // Quais processos com som dá pra capturar um por um ("tudo menos os
 // excluídos"). A captura de um processo pega a árvore dele inteira: um pai
-// cuja árvore contém o telinha, um excluído ou outra sessão (o explorer, um
-// launcher) não entra — senão o excluído (ou o próprio telinha, em eco)
-// voltaria por ele, ou o som sairia em dobro.
+// cuja árvore contém o telinha ou um excluído fica de fora; já um pai seguro
+// que tem filhos com som (ex.: RiotClientServices/LeagueClient -> League of
+// Legends) entra ele só, cobrindo o VoIP do pai e o som do filho sem duplicar.
 int audio_mix_pids(const char *exclude, uint32_t *out, int max) {
     audio_app sess[64];
     const int ns = list_sessions(sess, 64, 0);
@@ -137,37 +185,29 @@ int audio_mix_pids(const char *exclude, uint32_t *out, int max) {
         CloseHandle(snap);
     }
     const DWORD self = GetCurrentProcessId();
-    int n = 0;
-    for (int i = 0; i < ns && n < max; i++) {
+    // passo 1: bloqueia só quem é excluído ou tem o telinha/excluído na árvore
+    unsigned char ok_sess[64] = {0};
+    for (int i = 0; i < ns; i++) {
         const DWORD cand = sess[i].pid;
         if (in_list(exclude, sess[i].name)) continue;
-        // alguém "protegido" (telinha, excluído, outra sessão) descende de cand?
         int blocked = 0;
         for (int k = 0; k < np && !blocked; k++) {
             const DWORD g = pids[k];
             if (g == cand) continue;
-            int guard = g == self || excluded[k];
-            for (int j = 0; j < ns && !guard; j++)
-                if (sess[j].pid == g) guard = 1;
-            if (!guard) continue;
-            // sobe a árvore de g procurando cand
-            DWORD cur = g;
-            for (int steps = 0; steps < 64; steps++) {
-                DWORD par = 0;
-                for (int m = 0; m < np; m++)
-                    if (pids[m] == cur) {
-                        par = parents[m];
-                        break;
-                    }
-                if (par == 0 || par == cur) break;
-                if (par == cand) {
-                    blocked = 1;
-                    break;
-                }
-                cur = par;
-            }
+            if (g != self && !excluded[k]) continue;
+            if (is_descendant(g, cand, pids, parents, np)) blocked = 1;
         }
-        if (!blocked) out[n++] = cand;
+        if (!blocked) ok_sess[i] = 1;
+    }
+    // passo 2: descarta filhos já cobertos por um ancestral seguro (evita duplicar)
+    int n = 0;
+    for (int i = 0; i < ns && n < max; i++) {
+        if (!ok_sess[i]) continue;
+        int covered = 0;
+        for (int j = 0; j < ns && !covered; j++) {
+            if (j != i && ok_sess[j] && is_descendant(sess[i].pid, sess[j].pid, pids, parents, np)) covered = 1;
+        }
+        if (!covered) out[n++] = sess[i].pid;
     }
     return n;
 }
