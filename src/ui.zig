@@ -1615,6 +1615,7 @@ pub const App = struct {
     update_seen: [32]u8 = undefined, // a versão nova que já apareceu nesta sessão
     update_seen_len: usize = 0,
     update_auto_started: bool = false, // instalou sozinho: avisa quando terminar
+    exiting: bool = false, // fechando o app: pula limpeza de GPU/janela antes do hardExit
     whatsnew: bool = false, // acabou de atualizar: as novidades
     whatsnew_after: [24]u8 = undefined, // a versão de antes ("" = só a seção da atual)
     whatsnew_after_len: usize = 0,
@@ -1772,6 +1773,7 @@ pub const App = struct {
         if (a.cfg.ui_zoom != 100) setZoom(@as(f32, @floatFromInt(a.cfg.ui_zoom)) / 100);
         a.crash_prompt = crash.pending();
         _ = std.fmt.bufPrintZ(&a.port_buf, "{d}", .{a.cfg.host_port}) catch {};
+        update.on_change = wakeUi;
         if (a.cfg.check_updates) update.checkAsync(build_options.repo, version_string, i18n.english());
         a.noteVersion();
         voice.on_speaking_change = wakeUi;
@@ -1855,7 +1857,7 @@ pub const App = struct {
     }
 
     pub fn shutdown(a: *App) void {
-        a.closePips();
+        a.exiting = true;
         // fecha a porta no roteador antes de o processo sair (até 1,5 s)
         if (a.upnp) |m| m.stopAndWait(1500);
         a.upnp = null;
@@ -2312,10 +2314,26 @@ pub const App = struct {
     }
 
     fn stopMic(a: *App) void {
-        if (a.mic) |m| m.close();
+        const m = a.mic;
+        const cl = a.mic_client;
         a.mic = null;
-        if (a.mic_client) |cl| cl.release();
         a.mic_client = null;
+        if (m) |mic| {
+            // fecha numa thread solta: no Windows (WASAPI) ma_device_uninit pode
+            // travar com fones USB/Bluetooth e congelar a interface ou o fechamento
+            sync.spawn(closeMicAsync, .{ mic, cl }) catch {
+                mic.close();
+                if (cl) |c_ref| c_ref.release();
+            };
+        } else if (cl) |c_ref| {
+            c_ref.release();
+        }
+    }
+
+    fn closeMicAsync(m: *voice.Mic, cl: ?*Client) void {
+        sync.nameThread("mic-close");
+        m.close();
+        if (cl) |c_ref| c_ref.release();
     }
 
     fn setDeaf(a: *App, deaf: bool) void {
@@ -2500,21 +2518,21 @@ pub const App = struct {
         if (a.img_ready) |r| chatsend.drop(r);
         a.img_ready = null;
         a.chat_h.clearRetainingCapacity();
+        a.stopSharing();
+        a.stopCamera();
         a.stopMic();
         a.mic_wanted = false;
         a.setDeaf(false);
         a.n_known = 0;
         a.known_ready = false;
-        a.closePips();
-        a.stopSharing();
-        a.stopCamera();
+        if (!a.exiting) a.closePips();
         a.leave_confirm = false;
         a.admin_muted = false;
         // a sala fecha primeiro (todo mundo recebe "o dono fechou a sala",
         // inclusive quem está do outro lado do túnel), depois os caminhos
         if (a.server) |s| s.stop();
         for (a.views.items) |v| {
-            freeViewGpu(v);
+            if (!a.exiting) freeViewGpu(v);
             if (a.client) |cl| cl.unwatch(v);
         }
         a.views.clearRetainingCapacity();
@@ -2530,7 +2548,7 @@ pub const App = struct {
         a.focused = null;
         a.reconnect = .{};
         a.rewatch = .{};
-        if (a.fullscreen) a.toggleFullscreen();
+        if (!a.exiting and a.fullscreen) a.toggleFullscreen();
     }
 
     /// Agenda a próxima tentativa (espera 1, 2, 4, 8, 10, 10 s).
@@ -3060,7 +3078,7 @@ pub const App = struct {
 
     fn stopCamera(a: *App) void {
         if (a.camera) |cam| {
-            gl.delete(&cam.preview_tex);
+            if (!a.exiting) gl.delete(&cam.preview_tex);
             cam.stop();
             a.trim_at = c.igGetTime() + 2; // o encoder termina numa thread: devolve a memória depois
         }
@@ -3085,7 +3103,7 @@ pub const App = struct {
         a.audio_err_shown = false;
         a.self_mute_shown = false;
         if (a.sharer) |s| {
-            gl.delete(&s.preview_tex);
+            if (!a.exiting) gl.delete(&s.preview_tex);
             s.stop();
             a.trim_at = c.igGetTime() + 2;
         }
@@ -8844,20 +8862,68 @@ pub const App = struct {
         }
     }
 
-    /// "Versão nova disponível" (checagem no GitHub), com o botão de baixar.
+    /// "Versão nova disponível" (checagem no GitHub), com ação direta de atualizar/reiniciar.
     fn drawUpdateBanner(a: *App, w: f32) void {
         const ust = update.getState();
         if (ust != .newer and ust != .downloading and ust != .installed and ust != .install_failed) return;
         var vb: [32]u8 = undefined;
         const v = update.latest(&vb);
+        const can = update.canInstall();
         const d = drawList();
         const p = c.igGetCursorScreenPos();
-        const h = S(40);
-        rectFill(d, p.x, p.y, p.x + w, p.y + h, withAlpha(col.green, 40), S(8));
-        drawTextF(d, font_semibold, 14, v2(p.x + S(12), p.y + S(11)), col.header, fmtZ("{s}  telinha {s} saiu (você tem o {s})", .{ ic.arrow_right, v, version_string }));
-        const bw = S(78);
-        c.igSetCursorScreenPos(v2(p.x + w - bw - S(6), p.y + S(6)));
-        if (primaryButton(tr("Ver##update"), v2(bw, h - S(12)), col.green, col.green_hover, col.green_active)) a.update_modal = true;
+        const h = S(42);
+        const accent = if (ust == .install_failed) col.red else col.green;
+        rectFill(d, p.x, p.y, p.x + w, p.y + h, withAlpha(accent, 38), S(9));
+        if (ust == .downloading) {
+            const pct = std.math.clamp(update.progress(), 0, 1);
+            if (pct > 0.01) rectFill(d, p.x, p.y, p.x + w * pct, p.y + h, withAlpha(col.blurple, 70), S(9));
+            redrawIn(0.25);
+        }
+        c.ImDrawList_AddRect(d, p, v2(p.x + w, p.y + h), withAlpha(accent, 110), S(9), S(1), 0);
+        const pct_i: u32 = @intFromFloat(std.math.clamp(update.progress(), 0, 1) * 100);
+        const msg = switch (ust) {
+            .downloading => fmtZ("{s}  Baixando {s}... {d}%", .{ ic.download, v, pct_i }),
+            .installed => fmtZ("{s}  telinha {s} pronto!", .{ ic.rotate, v }),
+            .install_failed => fmtZ("{s}  Falha ao atualizar", .{ic.rotate}),
+            else => fmtZ("{s}  telinha {s} saiu", .{ ic.download, v }),
+        };
+        drawTextF(d, font_semibold, 14, v2(p.x + S(12), p.y + S(12)), col.header, msg);
+        const bh = h - S(12);
+        const by = p.y + S(6);
+        switch (ust) {
+            .installed => {
+                const bw = S(96);
+                c.igSetCursorScreenPos(v2(p.x + w - bw - S(6), by));
+                if (primaryButton(tr("Reiniciar##update"), v2(bw, bh), col.green, col.green_hover, col.green_active)) a.restartForUpdate();
+            },
+            .downloading => {
+                const bw = S(58);
+                c.igSetCursorScreenPos(v2(p.x + w - bw - S(6), by));
+                if (secondaryButton(tr("Ver##update"), v2(bw, bh))) a.update_modal = true;
+            },
+            .install_failed => {
+                const b1 = S(74);
+                const b2 = S(48);
+                c.igSetCursorScreenPos(v2(p.x + w - b1 - b2 - S(12), by));
+                if (secondaryButton(tr("Ver##update"), v2(b2, bh))) a.update_modal = true;
+                c.igSetCursorScreenPos(v2(p.x + w - b1 - S(6), by));
+                if (primaryButton(tr("Tentar##update"), v2(b1, bh), col.red, col.red_hover, col.red_active)) update.installAsync();
+            },
+            else => {
+                if (can) {
+                    const b1 = S(88);
+                    const b2 = S(48);
+                    c.igSetCursorScreenPos(v2(p.x + w - b1 - b2 - S(12), by));
+                    if (secondaryButton(tr("Ver##update"), v2(b2, bh))) a.update_modal = true;
+                    c.igSetCursorScreenPos(v2(p.x + w - b1 - S(6), by));
+                    if (primaryButton(tr("Atualizar##update"), v2(b1, bh), col.green, col.green_hover, col.green_active)) update.installAsync();
+                } else {
+                    const bw = S(78);
+                    c.igSetCursorScreenPos(v2(p.x + w - bw - S(6), by));
+                    if (primaryButton(tr("Ver##update"), v2(bw, bh), col.green, col.green_hover, col.green_active)) a.update_modal = true;
+                }
+            },
+        }
         c.igSetCursorScreenPos(v2(p.x, p.y + h));
         c.igDummy(v2(w, S(12)));
     }
@@ -8883,7 +8949,12 @@ pub const App = struct {
         if (a.screen == .room) sync.setEnv("TELINHA_VOLTAR_SALA", if (a.server != null) "criar" else "entrar");
         config.save(&a.cfg);
         if (update.restart()) {
+            // para transmissão/câmera na hora e acorda o loop pra este processo
+            // morrer imediatamente (não ficar compartilhando em segundo plano)
+            a.stopSharing();
+            a.stopCamera();
             c.glfwSetWindowShouldClose(a.window, 1);
+            wakeUi();
             return;
         }
         sync.setEnv("TELINHA_VOLTAR_SALA", "");
@@ -11665,13 +11736,19 @@ pub const App = struct {
         if (build_options.repo.len > 0 or update.getState() != .idle) {
             if (toggle(tr("Avisar quando sair versão nova (pergunta ao GitHub ao abrir)###updates"), &a.cfg.check_updates) and a.cfg.check_updates)
                 update.checkAsync(build_options.repo, version_string, i18n.english());
-            if (update.getState() == .newer) {
-                c.igSameLine(0, S(8));
+            const ust = update.getState();
+            c.igSameLine(0, S(8));
+            if (ust == .newer or ust == .downloading or ust == .installed or ust == .install_failed) {
                 if (c.igSmallButton(tr("Ver a nova##upd"))) {
                     a.update_modal = true;
                     a.settings_modal = false;
                     c.igCloseCurrentPopup();
                 }
+            } else if (ust == .checking) {
+                c.igTextDisabled("%s", tr("Procurando...").ptr);
+            } else {
+                if (c.igSmallButton(tr("Procurar agora##upd")))
+                    update.checkAsync(build_options.repo, version_string, i18n.english());
             }
             if (a.cfg.check_updates) _ = toggle(tr("Instalar as versões novas sozinho (confere a assinatura antes)###updauto"), &a.cfg.update_auto);
         }

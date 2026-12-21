@@ -60,6 +60,13 @@ pub const State = enum(u8) {
 };
 
 var state: std.atomic.Value(State) = .init(.idle);
+/// Chamado (da thread da rede) quando o estado da atualização muda: acorda a interface.
+pub var on_change: ?*const fn () void = null;
+
+fn setState(s: State) void {
+    state.store(s, .release);
+    if (on_change) |f| f();
+}
 var mutex: sync.Mutex = .{};
 var latest_buf: [32]u8 = undefined;
 var latest_len: usize = 0;
@@ -177,7 +184,7 @@ pub fn checkAsync(repo: []const u8, current: []const u8, english: bool) void {
     if (override == null and repo.len == 0) return;
     // modo de testes: só fala com a internet se o teste pedir (endereço próprio)
     if (override == null and getenv("TELINHA_QA") != null) return;
-    // de novo depois de uma checagem que terminou (a cada 6 h com o app aberto)
+    // de novo depois de uma checagem que terminou
     const s = getState();
     if (s == .current or s == .failed) state.store(.idle, .release);
     if (state.cmpxchgStrong(.idle, .checking, .acq_rel, .acquire) != null) return;
@@ -188,11 +195,11 @@ pub fn checkAsync(repo: []const u8, current: []const u8, english: bool) void {
     }
     var url_buf: [256]u8 = undefined;
     const url = if (override) |o| std.mem.span(o) else std.fmt.bufPrint(&url_buf, "https://api.github.com/repos/{s}/releases/latest", .{repo}) catch {
-        state.store(.failed, .release);
+        setState(.failed);
         return;
     };
     const job = gpa.create(Job) catch {
-        state.store(.failed, .release);
+        setState(.failed);
         return;
     };
     job.* = .{ .english = english };
@@ -204,15 +211,16 @@ pub fn checkAsync(repo: []const u8, current: []const u8, english: bool) void {
     job.current_len = m;
     sync.spawn(run, .{job}) catch {
         gpa.destroy(job);
-        state.store(.failed, .release);
+        setState(.failed);
     };
 }
 
-/// Com o app aberto: checa de novo depois de 6 h (barato: só olha o relógio).
+/// Com o app aberto: checa de novo a cada 15 min (ou 2 min se a última falhou).
 pub fn recheckIfStale(repo: []const u8, current: []const u8, english: bool) void {
     const s = getState();
     if (s != .current and s != .failed) return;
-    if (sync.nowMs() - last_check_ms < 6 * 3600 * 1000) return;
+    const wait_ms: u64 = if (s == .failed) 2 * 60 * 1000 else 15 * 60 * 1000;
+    if (sync.nowMs() - last_check_ms < wait_ms) return;
     checkAsync(repo, current, english);
 }
 
@@ -232,13 +240,13 @@ fn run(job: *Job) void {
     defer gpa.destroy(job);
     const body = fetch(job.url[0..job.url_len], true, 512 * 1024) catch |e| {
         if (debugOn()) std.debug.print("[telinha] checagem de versão falhou: {s}\n", .{@errorName(e)});
-        state.store(.failed, .release);
+        setState(.failed);
         return;
     };
     defer gpa.free(body);
     const rel = parseRelease(body) catch |e| {
         if (debugOn()) std.debug.print("[telinha] resposta estranha da checagem de versão: {s}\n", .{@errorName(e)});
-        state.store(.failed, .release);
+        setState(.failed);
         return;
     };
     defer rel.deinit();
@@ -256,12 +264,12 @@ fn run(job: *Job) void {
     mutex.unlock();
     const current = job.current[0..job.current_len];
     if (!isNewer(tag, current)) {
-        state.store(.current, .release);
+        setState(.current);
         return;
     }
     prepare(rel.value, current, job.english);
     if (debugOn()) std.debug.print("[telinha] versão nova {s}: instala sozinho = {}, {s}\n", .{ tag, install_ok, why_buf[0..why_len] });
-    state.store(.newer, .release);
+    setState(.newer);
 }
 
 fn setWhy(comptime f: []const u8, args: anytype) void {
@@ -344,7 +352,7 @@ fn failInstall(comptime f: []const u8, args: anytype) void {
     const s = std.fmt.bufPrint(&err_buf, f, args) catch err_buf[0..0];
     err_len = s.len;
     if (debugOn()) std.debug.print("[telinha] atualização falhou: {s}\n", .{s});
-    state.store(.install_failed, .release);
+    setState(.install_failed);
 }
 
 fn install() void {
@@ -378,7 +386,7 @@ fn install() void {
         return failInstall("não consegui trocar o executável", .{});
     }
     if (debugOn()) std.debug.print("[telinha] atualização instalada: {s}\n", .{self});
-    state.store(.installed, .release);
+    setState(.installed);
 }
 
 fn hashFile(path: [:0]const u8, out: *[32]u8) !u64 {

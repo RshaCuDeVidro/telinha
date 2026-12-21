@@ -2,6 +2,22 @@
 
 <sub>[🇺🇸 English](CHANGELOG.md) · [🇧🇷 Português](CHANGELOG.pt.md)</sub>
 
+## 3.11.3
+
+Fix for the Windows hang/crash on exit and improved update visibility and actions on the login screen. Same protocol (7); the server doesn't need updating.
+
+### Highlights
+
+- 🪟 **Clean Windows exit (no hang or crash)**: the main loop now breaks immediately on window close; microphone teardown (WASAPI) runs off the UI thread so USB/Bluetooth headsets can't freeze the app; per-app audio capture uses bounded waits instead of `INFINITE`; restarting for an update immediately stops screen/camera sharing and exits the old process instead of leaving it running in the background; and exit skips OpenGL/GLFW/ImGui teardown right before `hardExit`, avoiding NVIDIA/OpenGL driver crashes on shutdown.
+- 🔄 **Clearer, directly actionable updates on the login screen**: the home screen banner now offers direct **Update**, live download progress, and **Restart** buttons (alongside **See**); local builds default to the project repository; update state changes wake the UI immediately; retries happen after 2 min on failure (15 min when up to date); and Settings now has a **Check now** button.
+
+<!-- detalhes -->
+
+### All changes
+
+- **Windows shutdown** (`main.zig`, `ui.zig`, `audio_proc_win.c`): break immediately after `glfwWaitEventsTimeout`/`glfwPollEvents` when `glfwWindowShouldClose` is set; spawn `exitDeadline` (2.5 s) before hiding the window and skip `ImGui_ImplOpenGL3_Shutdown`/`ImGui_ImplGlfw_Shutdown`/`igDestroyContext`, `closePips`, `freeViewGpu`, `gl.delete`, and `toggleFullscreen` on exit (`App.exiting`); `stopMic` closes `voice.Mic` and releases `Client` on a detached thread (`mic-close`); `proc_loop_open` (5 s) and `proc_loop_close` (2 s) replace `INFINITE` waits with bounded timeouts.
+- **Updates** (`build.zig`, `update.zig`, `ui.zig`, `i18n.zig`): `-Drepo` now defaults to `"RshaCuDeVidro/telinha"` (still overridable with `-Drepo=""`); `update.on_change` invokes `wakeUi` on state transitions; `recheckIfStale` uses 2 min after `.failed` and 15 min after `.current`; `drawUpdateBanner` shows download progress and direct actions (`Update`, `Restart`, `Retry`, `See`); `settingsGeneral` adds a `Check now` button.
+
 ## 3.11.2
 
 Fixes for the UDP → TCP fallback getting stuck and Windows VoIP audio capture (such as League of Legends voice chat). Same protocol (7); updating the server also enables instant UDP teardown via `bye` and faster UDP `draining` recovery.

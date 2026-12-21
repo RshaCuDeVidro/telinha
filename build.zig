@@ -20,8 +20,8 @@ pub fn build(b: *std.Build) void {
     const optimize = b.option(std.builtin.OptimizeMode, "optimize", "modo de otimização (padrão ReleaseFast)") orelse .ReleaseFast;
     const native_only = b.option(bool, "native-only", "compila só o app pra máquina atual") orelse false;
     const server_only = b.option(bool, "server-only", "compila só o servidor dedicado (não baixa as dependências do app)") orelse false;
-    // dono/repositório no GitHub (o CI passa): o app avisa quando sai versão nova
-    const repo = b.option([]const u8, "repo", "repositório no GitHub (dono/nome) pra checar versão nova") orelse "";
+    // dono/repositório no GitHub: o app avisa quando sai versão nova (-Drepo="" desliga)
+    const repo = b.option([]const u8, "repo", "repositório no GitHub (dono/nome) pra checar versão nova") orelse "RshaCuDeVidro/telinha";
     // alvo do app nativo: a máquina atual por padrão; releases usam -Dcpu=x86_64_v2
     const host = b.standardTargetOptions(.{});
     const windows_cpu: std.Target.Query.CpuModel = if (host.query.cpu_model == .explicit) host.query.cpu_model else .baseline;

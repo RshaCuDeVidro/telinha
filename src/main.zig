@@ -226,6 +226,7 @@ pub fn main(init: std.process.Init) !void {
             if (ui.redraw_at != std.math.inf(f64)) timeout = @min(timeout, @max(0.0, ui.redraw_at - imgui_now));
             if (timeout > 0) c.glfwWaitEventsTimeout(timeout) else c.glfwPollEvents();
         } else c.glfwPollEvents();
+        if (c.glfwWindowShouldClose(win) != 0) break;
         var t_frame = sync.nowUs();
 
         // só chegou quadro de vídeo (nenhum evento, aviso da rede ou animação
@@ -318,23 +319,21 @@ pub fn main(init: std.process.Init) !void {
         idle_frames = if (active) 0 else idle_frames + 1;
     }
 
-    // fechou: a janela some na hora; a limpeza (avisar a sala, salvar a
-    // configuração) vem depois, com prazo
-    c.glfwHideWindow(win);
-    c.glfwPollEvents();
+    // fechou: prazo curto primeiro (se qualquer chamada travar no driver, sai
+    // mesmo assim); a janela some na hora e a limpeza (avisar a sala, salvar a
+    // configuração) roda sem derrubar OpenGL/ImGui/GLFW logo antes do hardExit
+    // (evita crash em driver NVIDIA/OpenGL no Windows durante o encerramento)
     sync.spawn(exitDeadline, .{}) catch {};
+    c.glfwHideWindow(win);
     update.confirmHealthy(); // versão nova recém-instalada que fechou direito: passou
     app.shutdown();
-    c.ImGui_ImplOpenGL3_Shutdown();
-    c.ImGui_ImplGlfw_Shutdown();
-    c.igDestroyContext(null);
     debuglog.flush(); // o fim do log ainda no cano
     sync.hardExit(0);
 }
 
 /// Se a limpeza travar (driver, áudio, rede), sai mesmo assim.
 fn exitDeadline() void {
-    sync.sleepMs(4000);
+    sync.sleepMs(2500);
     debuglog.flush();
     sync.hardExit(0);
 }

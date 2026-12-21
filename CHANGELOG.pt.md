@@ -2,6 +2,22 @@
 
 <sub>[🇺🇸 English](CHANGELOG.md) · [🇧🇷 Português](CHANGELOG.pt.md)</sub>
 
+## 3.11.3
+
+Correção do travamento/crash ao fechar o app no Windows e melhorias na visibilidade e ação do aviso de atualização na tela inicial. Mesmo protocolo (7); o servidor não precisa atualizar.
+
+### Destaques
+
+- 🪟 **Fechamento limpo no Windows (sem travar nem crashar)**: o loop principal agora sai imediatamente ao clicar no X; o encerramento do microfone (WASAPI) roda fora da thread da interface pra não travar com fones USB/Bluetooth; a captura de áudio por programa usa prazo limitado em vez de espera infinita; reiniciar após atualizar para a transmissão/câmera na hora e encerra o processo antigo sem deixá-lo em segundo plano; e o encerramento pula a desmontagem de OpenGL/GLFW/ImGui logo antes do `hardExit`, evitando crash em drivers NVIDIA/OpenGL.
+- 🔄 **Atualização mais visível e direta na tela inicial**: o banner da tela de login agora traz botões diretos de **Atualizar**, progresso do download e **Reiniciar** (além de **Ver**); builds locais também apontam pro repositório padrão; a checagem acorda a interface assim que termina e tenta de novo em 2 min em caso de falha (ou 15 min se já estiver atualizada); e as Configurações ganharam o botão **Procurar agora**.
+
+<!-- detalhes -->
+
+### Todas as mudanças
+
+- **Encerramento no Windows** (`main.zig`, `ui.zig`, `audio_proc_win.c`): checa `glfwWindowShouldClose` logo após `glfwWaitEventsTimeout`/`glfwPollEvents`; inicia `exitDeadline` (2,5 s) antes de esconder a janela e pula `ImGui_ImplOpenGL3_Shutdown`/`ImGui_ImplGlfw_Shutdown`/`igDestroyContext`, `closePips`, `freeViewGpu`, `gl.delete` e `toggleFullscreen` ao sair (`App.exiting`); `stopMic` fecha `voice.Mic` e solta `Client` numa thread solta (`mic-close`); `proc_loop_open` (5 s) e `proc_loop_close` (2 s) usam espera com prazo em vez de `INFINITE`.
+- **Atualizações** (`build.zig`, `update.zig`, `ui.zig`, `i18n.zig`): `-Drepo` agora tem padrão `"RshaCuDeVidro/telinha"` (ainda desativável com `-Drepo=""`); `update.on_change` chama `wakeUi` em todas as transições de estado; `recheckIfStale` usa 2 min após `.failed` e 15 min após `.current`; `drawUpdateBanner` mostra estado/progresso e ações diretas (`Atualizar`, `Reiniciar`, `Tentar`, `Ver`); `settingsGeneral` adiciona o botão `Procurar agora`.
+
 ## 3.11.2
 
 Correções de travamento no fallback UDP → TCP e captura de VoIP (como o voice chat do LoL) no Windows. Mesmo protocolo (7); atualizar o servidor também ativa o desligamento imediato do UDP via `bye` e o destravamento mais rápido do `draining`.

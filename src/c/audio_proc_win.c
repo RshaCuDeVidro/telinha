@@ -231,7 +231,11 @@ proc_loop *proc_loop_open(uint32_t pid, int exclude, audio_capture_fn fn, void *
         proc_loop_close(p);
         return NULL;
     }
-    WaitForSingleObject(p->ready, INFINITE);
+    if (WaitForSingleObject(p->ready, 5000) != WAIT_OBJECT_0) {
+        if (err && errlen > 0) snprintf(err, errlen, "o Windows demorou demais pra abrir o som por programa");
+        proc_loop_close(p);
+        return NULL;
+    }
     if (FAILED(p->result)) {
         fprintf(stderr, "[telinha] som por processo (%s pid %u): %s falhou (0x%08lx)\n", exclude ? "menos" : "só", (unsigned)pid,
                 p->step ? p->step : "?", (unsigned long)p->result);
@@ -248,7 +252,11 @@ void proc_loop_close(proc_loop *p) {
     if (p->thread) {
         InterlockedExchange(&p->stop, 1);
         SetEvent(p->stop_ev);
-        WaitForSingleObject(p->thread, INFINITE);
+        if (WaitForSingleObject(p->thread, 2000) == WAIT_TIMEOUT) {
+            // thread WASAPI travou no driver: solta sem dar free(p) pra evitar use-after-free
+            CloseHandle(p->thread);
+            return;
+        }
         CloseHandle(p->thread);
     }
     if (p->ready) CloseHandle(p->ready);
