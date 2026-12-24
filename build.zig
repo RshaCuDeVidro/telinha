@@ -140,7 +140,7 @@ pub fn build(b: *std.Build) void {
     const run_vb = b.addRunArtifact(vb_exe);
     if (b.args) |args| run_vb.addArgs(args);
     b.step("voicebot", "robô que entra numa sala e fala (teste da voz)").dependOn(&run_vb.step);
-    b.getInstallStep().dependOn(&b.addInstallArtifact(vb_exe, .{ .dest_dir = .{ .override = .{ .custom = "tools" } } }).step);
+    if (!native_only) b.getInstallStep().dependOn(&b.addInstallArtifact(vb_exe, .{ .dest_dir = .{ .override = .{ .custom = "tools" } } }).step);
 
     // diagnóstico da captura (Linux)
     if (host.result.os.tag == .linux) {
@@ -162,7 +162,7 @@ pub fn build(b: *std.Build) void {
         const run_cap = b.addRunArtifact(cap_exe);
         if (b.args) |args| run_cap.addArgs(args);
         b.step("captest", "diagnóstico da captura de tela").dependOn(&run_cap.step);
-        b.getInstallStep().dependOn(&b.addInstallArtifact(cap_exe, .{ .dest_dir = .{ .override = .{ .custom = "tools" } } }).step);
+        if (!native_only) b.getInstallStep().dependOn(&b.addInstallArtifact(cap_exe, .{ .dest_dir = .{ .override = .{ .custom = "tools" } } }).step);
 
         // diagnóstico da captura do som (o próprio app não pode aparecer nela)
         const aud_mod = b.createModule(.{
@@ -177,7 +177,7 @@ pub fn build(b: *std.Build) void {
         const run_aud = b.addRunArtifact(aud_exe);
         if (b.args) |args| run_aud.addArgs(args);
         b.step("audiotest", "diagnóstico da captura do som do computador").dependOn(&run_aud.step);
-        b.getInstallStep().dependOn(&b.addInstallArtifact(aud_exe, .{ .dest_dir = .{ .override = .{ .custom = "tools" } } }).step);
+        if (!native_only) b.getInstallStep().dependOn(&b.addInstallArtifact(aud_exe, .{ .dest_dir = .{ .override = .{ .custom = "tools" } } }).step);
     }
 
     // benchmark do pipeline de vídeo

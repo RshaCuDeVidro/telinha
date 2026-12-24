@@ -1017,7 +1017,7 @@ pub const Server = struct {
                 if (l.ep.busy()) any_busy = true;
                 if (now -| l.ep.last_rx_ms.load(.monotonic) > 6000) {
                     l.active.store(false, .release);
-                    l.ep.dropSent();
+                    l.ep.dropPending();
                     s.log("{s}: UDP parou de responder, voltando pro TCP", .{o.nameSlice()});
                 }
             }

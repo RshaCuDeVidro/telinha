@@ -2,6 +2,20 @@
 
 <sub>[🇺🇸 English](CHANGELOG.md) · [🇧🇷 Português](CHANGELOG.pt.md)</sub>
 
+## 3.11.4
+
+Correção das transmissões que congelavam e iam a 0 q/s por vários segundos, de novo e de novo, até voltar — problema que entrou na 3.11.2. Mesmo protocolo (7); o servidor não precisa atualizar (atualizar também conserta o sentido quem-transmite→servidor).
+
+### Destaques
+
+- 📺 **A transmissão não fica mais congelando a cada ~70 s**: desde a 3.11.2, quando o caminho UDP caía (um soluço do Wi-Fi) o cliente o largava por 60 s e ignorava tudo nesse tempo — mas o outro lado continuava mandando e numerando os quadros. Na volta, aquele buraco de quadros numerados era contado como centenas de mensagens perdidas de uma vez, o que estourava na hora a regra de "5 perdas em 10 s" e derrubava o UDP de novo ~10 s depois, pra sempre: a imagem congelava por vários segundos a cada ~70 s enquanto o vídeo se arrastava pelo TCP. Agora cada canal simplesmente recomeça a contagem no primeiro quadro que chega depois do caminho voltar.
+
+<!-- detalhes -->
+
+### Todas as mudanças
+
+- **UDP** (`udp.zig`, `server.zig`): `RxChan.resync` — o `dropPending()` marca todo canal de recepção pra ressincronizar; a próxima mensagem em ordem (ou mais nova) que chega avança o `next` até ela, em vez de tratar o buraco como perda. O caminho "UDP parou de responder" do servidor agora chama `dropPending()` (não só `dropSent()`), então o sentido quem-transmite→servidor se recupera do mesmo jeito. Teste unitário (o buraco contava como 30 perdidas; agora 0, e perda de verdade depois continua contando) e teste de QA `udp_religado_fica_de_pe` (um proxy engole 0,5 s de UDP; o link tem que ficar de pé na volta).
+
 ## 3.11.3
 
 Correção do travamento/crash ao fechar o app no Windows e melhorias na visibilidade e ação do aviso de atualização na tela inicial. Mesmo protocolo (7); o servidor não precisa atualizar.

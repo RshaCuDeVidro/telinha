@@ -128,6 +128,7 @@ const RxChan = struct {
     held: std.ArrayList(Held) = .empty, // completas, esperando a vez (ordem por id)
     gap_ms: u64 = 0, // desde quando falta a `next`
     asked_ms: u64 = 0, // último pedido da mensagem inteira
+    resync: bool = false, // o UDP caiu: a contagem recomeça na próxima que chegar
 };
 
 pub const Endpoint = struct {
@@ -202,6 +203,9 @@ pub const Endpoint = struct {
     }
 
     /// Esquece tudo o que estava pendente (envio e recepção) ao desligar o UDP.
+    /// O outro lado segue mandando (e numerando) até perceber: quando o UDP
+    /// voltar, cada canal recomeça na primeira mensagem que chegar. Contar esse
+    /// buraco como perda derrubava o UDP de novo 10 s depois, pra sempre.
     pub fn dropPending(ep: *Endpoint) void {
         ep.mutex.lock();
         defer ep.mutex.unlock();
@@ -217,6 +221,7 @@ pub const Endpoint = struct {
             ch.held.clearRetainingCapacity();
             ch.gap_ms = 0;
             ch.asked_ms = 0;
+            ch.resync = true;
         }
     }
 
@@ -484,6 +489,10 @@ pub const Endpoint = struct {
         const bytes = body[12..];
         if (count == 0 or count > max_frags or k >= count or bytes.len == 0 or bytes.len > chunk) return;
         if (k + 1 < count and bytes.len != chunk) return;
+        for (ep.rx.items) |*ch| if (ch.resync and ch.channel == channel and !idBefore(id, ch.next)) {
+            ch.next = id;
+            ch.resync = false;
+        };
         if (ep.alreadyDone(channel, id)) {
             ep.stats.late_drops += 1;
             return;
@@ -1130,4 +1139,62 @@ test "udp: bye avisa o outro lado e dropPending limpa tudo o que estava pendente
         if (pr.b.handle(wb, buf[0..n], TestSide.deliver, &dummy) == .bye) saw_bye = true;
     }
     try std.testing.expect(saw_bye);
+}
+
+test "udp: religado depois de um tempo de molho, o que o outro lado mandou no meio não conta como perda" {
+    // o cliente larga o UDP e ignora tudo por 60 s, mas o servidor segue
+    // mandando (e numerando) até perceber. Na volta, esse buraco contava como
+    // centenas de mensagens perdidas e o UDP era largado de novo 10 s depois,
+    // pra sempre: a imagem congelava ~5 s a cada 70 s (salas de 20 a 24/12)
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var pr = try testPair(0);
+    defer {
+        pr.a.destroy();
+        pr.b.destroy();
+        net.close(pr.sa);
+        net.close(pr.sb);
+    }
+    const addr_b = localAddr(net.localPortOf(pr.sb));
+    const addr_a = localAddr(net.localPortOf(pr.sa));
+    const wa: Wire = .{ .sock = pr.sa, .to = &addr_b };
+    const wb: Wire = .{ .sock = pr.sb, .to = &addr_a };
+    net.setRecvTimeout(pr.sa, 5);
+    net.setRecvTimeout(pr.sb, 5);
+    var side: TestSide = .{};
+    defer {
+        for (side.got.items) |g| gpa.free(g);
+        side.got.deinit(gpa);
+    }
+    var dummy: TestSide = .{};
+    const m = try proto.Msg.alloc(.frame, 3000);
+    defer m.release();
+    m.from = 0x42;
+    @memset(m.payload(), 7);
+    for (0..3) |_| try std.testing.expect(pr.a.sendMsg(wa, m, 0x42));
+    pump(pr.a, pr.b, pr.sa, pr.sb, wa, wb, &side, &dummy, 3);
+    try std.testing.expectEqual(@as(usize, 3), side.got.items.len);
+    // de molho: B joga fora o que chega, A ainda manda 30 quadros
+    pr.b.dropPending();
+    var buf: [2048]u8 = undefined;
+    for (0..30) |_| {
+        try std.testing.expect(pr.a.sendMsg(wa, m, 0x42));
+        while (net.udpRecvFrom(pr.sb, &buf, null)) |_| {}
+    }
+    pr.a.dropPending();
+    // religado: chega na hora, sem perda e sem pedir reenvio do buraco
+    const nacks = pr.b.stats.nacks_sent;
+    for (0..3) |_| try std.testing.expect(pr.a.sendMsg(wa, m, 0x42));
+    var waited: usize = 0;
+    while (waited < 60) : (waited += 1) pump(pr.a, pr.b, pr.sa, pr.sb, wa, wb, &side, &dummy, 1);
+    try std.testing.expectEqual(@as(u64, 0), pr.b.stats.lost_msgs);
+    try std.testing.expectEqual(nacks, pr.b.stats.nacks_sent);
+    try std.testing.expectEqual(@as(usize, 6), side.got.items.len);
+    // perda de verdade depois da volta continua contando
+    try std.testing.expect(pr.a.sendMsg(wa, m, 0x42));
+    while (net.udpRecvFrom(pr.sb, &buf, null)) |_| {}
+    pr.a.dropSent();
+    try std.testing.expect(pr.a.sendMsg(wa, m, 0x42));
+    waited = 0;
+    while (side.got.items.len < 7 and waited < 300) : (waited += 1) pump(pr.a, pr.b, pr.sa, pr.sb, wa, wb, &side, &dummy, 1);
+    try std.testing.expectEqual(@as(u64, 1), pr.b.stats.lost_msgs);
 }

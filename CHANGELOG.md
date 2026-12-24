@@ -2,6 +2,20 @@
 
 <sub>[🇺🇸 English](CHANGELOG.md) · [🇧🇷 Português](CHANGELOG.pt.md)</sub>
 
+## 3.11.4
+
+Fix for streams that froze and went to 0 fps for several seconds, over and over, until they recovered — introduced in 3.11.2. Same protocol (7); the server doesn't need updating (updating it also fixes the streamer→server direction).
+
+### Highlights
+
+- 📺 **Streams no longer get stuck freezing every ~70 s**: since 3.11.2, when the UDP path was dropped (a Wi-Fi hiccup) the client parked it for 60 s and ignored everything meanwhile — but the other side kept sending and numbering frames. On reconnect that whole gap of numbered frames was counted as hundreds of lost messages at once, which instantly re-tripped the "5 losses in 10 s" rule and dropped UDP again ~10 s later, forever: the picture froze for several seconds every ~70 s while video limped along on the TCP fallback. Now each channel just resumes counting from the first frame that arrives after the path comes back.
+
+<!-- detalhes -->
+
+### All changes
+
+- **UDP** (`udp.zig`, `server.zig`): `RxChan.resync` — `dropPending()` marks every receive channel to resync; the next in-order (or newer) message that arrives fast-forwards `next` to it instead of treating the gap as loss. The server's "UDP parou de responder" path now calls `dropPending()` (not just `dropSent()`) so the streamer→server direction recovers the same way. Added a unit test (the gap used to count as 30 lost; now 0, with real loss afterward still counted) and the QA test `udp_religado_fica_de_pe` (a proxy swallows 0.5 s of UDP; the link must stay up after it returns).
+
 ## 3.11.3
 
 Fix for the Windows hang/crash on exit and improved update visibility and actions on the login screen. Same protocol (7); the server doesn't need updating.

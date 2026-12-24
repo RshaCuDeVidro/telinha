@@ -2534,6 +2534,37 @@ def udp_ruim_volta_pro_tcp():
 
 
 @test
+def udp_religado_fica_de_pe():
+    """O UDP de quem assiste perde meio segundo de quadros (tools/qa/udpproxy.py): larga o UDP por 60 s e, na volta, ele tem que ficar. Na 3.11.2 e na 3.11.3 os quadros numerados que o servidor mandou nesse meio-tempo contavam como perda e o UDP caía de novo 10 s depois de voltar, pra sempre (a imagem congelava ~5 s a cada 70 s). Leva ~100 s (os 60 s são os do app)."""
+    with Session("udpvolta") as s:
+        p, px = port(), port() + 5000
+        s.spawn("srv", [SERVER, "--porta", str(p), "--senha", "pw", "--chave", os.path.join(s.base, "srv.key")], {k: os.environ[k] for k in ("HOME", "PATH")})
+        proxy = s.spawn("proxy", [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "udpproxy.py"), str(px), str(p), "500"], dict(os.environ))
+        time.sleep(0.6)
+        s.display(91, "1280x720")
+        s.spawn("xterm", ["xterm", "-geometry", "160x50+0+0", "-e", "sh", "-c", "while :; do head -c 900 /dev/urandom | base64; sleep 0.03; done"], dict(os.environ, DISPLAY=":91"))
+        time.sleep(1.0)
+        a = s.app("a", 91, ["--nome", "Ana", "--entrar", f"127.0.0.1:{p}", "--senha", "pw", "--transmitir", "--software", "--fps", "30", "--janela", "0,0,960,540"], size=(1280, 720))
+        aid = a.wait(lambda st: st["sharer"] and st["sharer"]["state"] == "live", 20, "a Ana transmitir")["my_id"]
+        b = s.app("b", 92, ["--nome", "Bia", "--entrar", f"127.0.0.1:{px}", "--senha", "pw", "--assistir"], extra_env={"TELINHA_DEBUG": "1"})
+        b.wait(lambda st: st["udp"] and st["udp"]["active"] and any(x["stream"] == aid and x["shown"] for x in st["views"]), 25, "a Bia ver a tela por UDP")
+        time.sleep(3)
+        antes = b.state()["udp"]["lost"]
+        os.kill(proxy.pid, signal.SIGUSR1)
+        b.wait(lambda st: not st["udp"]["active"], 15, "a Bia largar o UDP depois do apagão")
+        perdidas = b.state()["udp"]["lost"]
+        log(f"apagão de 0,5 s: {perdidas - antes} mensagens perdidas, UDP largado")
+        b.wait(lambda st: st["udp"]["active"], 75, "o UDP voltar")
+        fim = time.time() + 14
+        while time.time() < fim:
+            u = b.state()["udp"]
+            expect(u["active"], f"o UDP caiu de novo logo depois de voltar ({u['lost'] - perdidas} 'perdidas' na volta)")
+            time.sleep(0.5)
+        log(f"14 s depois de voltar: {u['lost'] - perdidas} perdidas, UDP de pé")
+        expect(u["lost"] - perdidas < 5, f"{u['lost'] - perdidas} mensagens contadas como perdidas na volta")
+
+
+@test
 def udp_bloqueado():
     """UDP bloqueado (firewall): fica no TCP e funciona igual."""
     with Session("udpblq") as s:
